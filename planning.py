@@ -1,7 +1,3 @@
-
-
-PY icon
-orbit_plan_auditor_v3
 """
 Orbit Aluminum Industries — Production Plan Engineering Auditor (V3.0)
 ----------------------------------------------------------------------

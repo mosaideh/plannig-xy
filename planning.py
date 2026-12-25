@@ -1,11 +1,18 @@
 """
-Orbit Aluminum Industries — Production Plan Engineering Auditor (V1.0)
+Orbit Aluminum Industries — Production Plan Engineering Auditor (V2.0)
 ----------------------------------------------------------------------
-Standalone Streamlit Web App + Reusable Excel Audit Engine.
+Visual Old-vs-New Color-Coded Audit Engine + Interactive Streamlit App.
+Features:
+  - Distinct color coding for OLD (Planner) vs NEW (Engineering Audit) columns
+  - Explicit MATCH / MINOR DIFF / MISMATCH / PROFILE MATCH formula checks per coil
+  - 2-Tier grouped super-headers + Color Legend bar on every data sheet
+  - Detailed human-readable Engineering Explanations for every single coil (PASS, WARNING, CRITICAL)
+  - Executive Dashboard with Old-vs-New Comparison, Match-Rate Scorecard, Takeaways & Charts
+
 Run interactively via:
-    streamlit run orbit_plan_auditor.py
-Or run via CLI to audit a file directly:
-    python orbit_plan_auditor.py "Production Plan 28-6-2026 modified.xlsx" "Orbit_Audit_Output.xlsx"
+    streamlit run orbit_plan_auditor_v2.py
+Or run via CLI:
+    python orbit_plan_auditor_v2.py "Production Plan 28-6-2026 modified.xlsx" "Orbit_Production_Plan_Audit_28-6-2026-v2.xlsx"
 """
 
 import io
@@ -70,7 +77,7 @@ def _safe_float(v, default=None):
 # 2. INTELLIGENT PARSERS FOR 'Production plan' & 'Slitting only'
 # ==============================================================================
 def parse_production_plan(wb_val, wb_form, params=DEFAULT_PARAMS):
-    """Parses 'Production plan' sheet, extracting coils, CMR trials, and formula anomalies."""
+    """Parses 'Production plan' sheet, building rich Old-vs-New narratives for every coil."""
     sheet_name = None
     for name in wb_val.sheetnames:
         if "production" in name.lower():
@@ -82,7 +89,6 @@ def parse_production_plan(wb_val, wb_form, params=DEFAULT_PARAMS):
     ws = wb_val[sheet_name]
     ws_f = wb_form[sheet_name]
 
-    # Locate header row (contains 'Sales Order' or 'MAN #')
     header_row = 4
     for r in range(1, 15):
         row_txt = " ".join(str(ws.cell(r, c).value or "") for c in range(1, 20)).lower()
@@ -106,7 +112,6 @@ def parse_production_plan(wb_val, wb_form, params=DEFAULT_PARAMS):
         wid = _safe_float(ws.cell(r, 15).value)
         entry = _safe_float(ws.cell(r, 18).value)
 
-        # Capture non-numeric CMR / color-matching trial rows separately
         if thk is None or wid is None or entry is None:
             if any(x is not None for x in [so, cust, man]):
                 trials.append({
@@ -125,7 +130,7 @@ def parse_production_plan(wb_val, wb_form, params=DEFAULT_PARAMS):
 
         cc_raw = str(ws.cell(r, 7).value or "").strip()
         has_clear = cc_raw not in ("", "~", "None", "~ to be flipped in slitting")
-        coat_mode = last_bm  # Planner's classification (forward-filled by color group)
+        coat_mode = last_bm
         coat_conflict = (coat_mode == "single" and has_clear) or (coat_mode == "double" and not has_clear)
 
         coil_wt = _safe_float(ws.cell(r, 10).value, entry)
@@ -135,7 +140,6 @@ def parse_production_plan(wb_val, wb_form, params=DEFAULT_PARAMS):
         dft_plan = _safe_float(ws.cell(r, 22).value, 17.0)
         seg = int(_safe_float(ws.cell(r, 23).value, 1) or 1)
 
-        # Extract slit groups S1..S4
         slit_groups = []
         for idx_g, (sc, szc, wc, odc) in enumerate([(24, 26, 27, 28), (29, 31, 32, 33), (34, 36, 37, 38), (39, 41, 42, 43)], 1):
             cnt = _safe_float(ws.cell(r, sc).value, 0.0)
@@ -154,7 +158,7 @@ def parse_production_plan(wb_val, wb_form, params=DEFAULT_PARAMS):
         total_trim = wid - slit_sum
         true_abn_trim = total_trim - params["min_trim_mm"]
 
-        abn_trim_plan = _safe_float(ws.cell(r, 54).value)
+        abn_trim_plan = _safe_float(ws.cell(r, 54).value, 0.0)
         id_mm = _safe_float(ws.cell(r, 53).value, 508.0)
         spool = str(ws.cell(r, 52).value or "NO").strip().upper()
         if spool not in ("YES", "NO"):
@@ -162,11 +166,11 @@ def parse_production_plan(wb_val, wb_form, params=DEFAULT_PARAMS):
 
         slit_min = _safe_float(ws.cell(r, 46).value)
         slit_max = _safe_float(ws.cell(r, 47).value)
-        plan_len = _safe_float(ws.cell(r, 59).value)
+        plan_len = _safe_float(ws.cell(r, 59).value, 0.0)
         alloy = str(ws.cell(r, 12).value or "3105").strip()
         rho = get_alloy_density(alloy, params)
 
-        # Engineering Physics Calculations (mirrored by live Excel formulas)
+        # Engineering Physics Calculations
         dft_um = params["dft_double_um"] if coat_mode == "double" else params["dft_single_um"]
         true_len_m = (entry * 1000.0) / (thk * wid * rho)
         surface_area_m2 = true_len_m * (wid / 1000.0)
@@ -175,8 +179,8 @@ def parse_production_plan(wb_val, wb_form, params=DEFAULT_PARAMS):
         wet_paint_kg = (surface_area_m2 * (dft_um / params["volume_solids"]) * params["rho_wet_paint"]) / 1000.0
 
         sz1 = slit_groups[0]["size"] if slit_groups else 0.0
-        w1_plan = slit_groups[0]["w_plan"] if slit_groups else None
-        od1_plan = slit_groups[0]["od_plan"] if slit_groups else None
+        w1_plan = slit_groups[0]["w_plan"] if slit_groups and slit_groups[0]["w_plan"] is not None else 0.0
+        od1_plan = slit_groups[0]["od_plan"] if slit_groups and slit_groups[0]["od_plan"] is not None else 0.0
         true_w1_kg = (true_exit_kg * (sz1 / wid)) / seg if (sz1 > 0 and seg > 0) else 0.0
 
         id_eff = id_mm + (params["spool_id_add_mm"] if spool == "YES" else 0.0)
@@ -187,7 +191,7 @@ def parse_production_plan(wb_val, wb_form, params=DEFAULT_PARAMS):
         od_diamond_cm = math.sqrt(id_eff**2 + (4.0 * seg_len_m * 1000.0 * t_eff_mm) / (math.pi * params["pf_diamond"])) / 10.0
         od_stucco_cm = math.sqrt(id_eff**2 + (4.0 * seg_len_m * 1000.0 * t_eff_mm) / (math.pi * params["pf_stucco"])) / 10.0
 
-        # Audit Rules & Issue Classification
+        # Domain Match Classification & Clear Bilingual Explanations
         issues = []
         severity = "PASS"
 
@@ -199,55 +203,80 @@ def parse_production_plan(wb_val, wb_form, params=DEFAULT_PARAMS):
             elif sev == "WARNING" and severity == "PASS":
                 severity = "WARNING"
 
-        # 1. Weight / Balance reconciliation
+        # 1. Balance / Entry reconciliation
         if abs((coil_wt - bal) - entry) > 1.5:
             if entry > coil_wt + 1.0:
-                add_issue("CRITICAL", f"Entry QTY ({entry:.0f}kg) > Coil Weight ({coil_wt:.0f}kg) [+{entry-coil_wt:.0f}kg]")
+                add_issue("CRITICAL", f"خطأ وزن حرج: وزن الدخول بالخطة ({entry:.0f} كغ) أكبر من وزن الكويل الفعلي ({coil_wt:.0f} كغ) بفارق +{entry-coil_wt:.0f} كغ — يجب التصحيح قبل السحب")
             else:
-                add_issue("CRITICAL", f"Balance mismatch: CoilWt({coil_wt:.0f})-Bal({bal:.0f}) != Entry({entry:.0f})")
+                add_issue("CRITICAL", f"عدم تطابق الرصيد: وزن الكويل ({coil_wt:.0f} كغ) - الرصيد ({bal:.0f} كغ) لا يساوي وزن الدخول ({entry:.0f} كغ)")
 
-        # 2. Slits & Trim feasibility
+        # 2. Trim & Scrap Check
         if not slit_groups:
-            add_issue("CRITICAL", "No slit dimensions defined")
+            add_issue("CRITICAL", "لا توجد مقاسات شرحات محددة لهذا الكويل")
         elif total_trim < 0:
-            add_issue("CRITICAL", f"Negative trim ({total_trim:.1f}mm): Slits exceed coil width")
+            add_issue("CRITICAL", f"تريم سالب مستحيل ({total_trim:.1f} مم): مجموع الشرحات ({slit_sum:.1f} مم) يتجاوز عرض الكويل ({wid:.1f} مم)")
         elif total_trim < params["min_trim_mm"]:
-            add_issue("CRITICAL", f"Insufficient trim ({total_trim:.1f}mm < {params['min_trim_mm']:.0f}mm min)")
+            add_issue("CRITICAL", f"تريم غير كافٍ ({total_trim:.1f} مم < الحد الأدنى {params['min_trim_mm']:.0f} مم)")
         elif total_trim > params["max_normal_trim_mm"] or (total_trim / wid) > params["high_scrap_pct"]:
-            add_issue("WARNING", f"High scrap trim: {total_trim:.1f}mm ({total_trim/wid*100:.1f}%)")
+            add_issue("WARNING", f"هالك سكراب مرتفع: التريم الكلي {total_trim:.1f} مم ({total_trim/wid*100:.1f}% من عرض الكويل)")
 
-        # 3. Planner Abnormal Trim column error
-        if abn_trim_plan is not None and abs(abn_trim_plan - true_abn_trim) > 1.5:
-            add_issue("CRITICAL", f"Abnormal Trim column error: Plan={abn_trim_plan:.1f}mm vs True={true_abn_trim:.1f}mm")
+        if abs(abn_trim_plan - true_abn_trim) > 1.5:
+            add_issue("CRITICAL", f"خطأ في عمود التريم غير الطبيعي: مسجل بالخطة {abn_trim_plan:.1f} مم بينما المحسوب الفعلي {true_abn_trim:.1f} مم")
 
-        # 4. Corrupt OD formula/value in any slit group
+        # 3. Corrupt or missing OD
         for g in slit_groups:
-            if g["od_plan"] is not None and (g["od_plan"] > 250 or g["od_plan"] < 40):
-                add_issue("CRITICAL", f"Corrupt OD{g['group']}={g['od_plan']:g} (formula: {g['od_form']})")
+            op = g["od_plan"]
+            if op is None or op <= 0:
+                add_issue("WARNING", f"قيمة القطر OD{g['group']} مفقودة بالخطة القديمة — المحسوب الجديد للسادة {od_plain_cm:.1f} سم (دايموند {od_diamond_cm:.1f} سم)")
+            elif op > 250 or op < 40:
+                add_issue("CRITICAL", f"معادلة قطر تالفة في OD{g['group']}: القيمة القديمة {op:g} (صيغة خاطئة: {g['od_form']}) — القطر الصحيح للسادة {od_plain_cm:.1f} سم")
 
-        # 5. SLIT MIN / SLIT MAX compliance (check both planner W and true W1)
+        # 4. SLIT MIN / SLIT MAX
         if slit_min is not None and slit_max is not None:
             for g in slit_groups:
                 w_chk = g["w_plan"]
-                if w_chk is not None:
+                if w_chk is not None and w_chk > 0:
                     if w_chk < slit_min * 0.99:
-                        add_issue("CRITICAL", f"W{g['group']} ({w_chk:.1f}kg) < SLIT MIN ({slit_min:.0f}kg)")
+                        add_issue("CRITICAL", f"وزن الشرحة W{g['group']} ({w_chk:.1f} كغ) أقل من الحد الأدنى للعميل SLIT MIN ({slit_min:.0f} كغ)")
                     elif w_chk > slit_max * 1.01:
-                        add_issue("CRITICAL", f"W{g['group']} ({w_chk:.1f}kg) > SLIT MAX ({slit_max:.0f}kg)")
+                        add_issue("CRITICAL", f"وزن الشرحة W{g['group']} ({w_chk:.1f} كغ) يتجاوز الحد الأقصى للعميل SLIT MAX ({slit_max:.0f} كغ)")
 
-        # 6. Zero coating added in planner EXIT QTY
+        # 5. Missing coating weight in EXIT QTY
         if exit_plan <= entry + 0.5:
-            add_issue("CRITICAL", f"Missing coating weight in EXIT QTY (Exit={exit_plan:.0f} == Entry={entry:.0f})")
+            add_issue("CRITICAL", f"نسيان وزن الطلاء في EXIT QTY: القديم {exit_plan:.0f} كغ = وزن الدخول، بينما الوزن الحقيقي بعد الطلاء ({dft_um:.0f}µm) هو {true_exit_kg:.0f} كغ")
 
-        # 7. Single/Double vs Clear Coat conflict
+        # 6. Coating mode conflict
         if coat_conflict:
-            add_issue("WARNING", f"Coating conflict: Marked '{coat_mode}' but Clear Coat='{cc_raw}'")
+            add_issue("WARNING", f"تضارب تصنيف الطلاء: مسجل '{coat_mode}' بالعمود BM رغم أن كود الطبقة الشفافة Clear Coat='{cc_raw}'")
 
-        # 8. Large OD discrepancy vs Plain (e.g., Double 45um on thin 0.20-0.23mm)
-        if od1_plan is not None and 40 <= od1_plan <= 250:
+        # 7. OD Discrepancy vs Plain (significant for pallets!)
+        od_profile_match = "MISSING ⚠"
+        if od1_plan > 0:
+            if od1_plan < 40 or od1_plan > 250:
+                od_profile_match = "CORRUPT ✗"
+            elif abs(od1_plan - od_plain_cm) <= 3.5:
+                od_profile_match = "MATCH PLAIN ✓"
+            elif abs(od1_plan - od_diamond_cm) <= 3.5:
+                od_profile_match = "MATCH DIAMOND ✓"
+            elif abs(od1_plan - od_stucco_cm) <= 4.0:
+                od_profile_match = "MATCH STUCCO ✓"
+            else:
+                od_profile_match = "MISMATCH ✗"
+
+        if od1_plan >= 40 and od1_plan <= 250:
             od_diff = od_plain_cm - od1_plan
             if abs(od_diff) >= 8.0:
-                add_issue("WARNING", f"OD under/over-estimated by {od_diff:+.1f}cm (Plan={od1_plan:.1f} vs TruePlain={od_plain_cm:.1f}cm)")
+                add_issue("WARNING", f"فرق قطر مؤثر على الطبليات: القديم {od1_plan:.1f} سم مقابل الجديد {od_plain_cm:.1f} سم للسادة ({od_diff:+.1f} سم) بسبب إغفال سماكة الطبقتين ({dft_um:.0f}µm)")
+
+        # Construct clear narrative for ALL rows (including PASS rows!)
+        exit_pct_true = (dry_paint_kg / entry * 100.0) if entry > 0 else 0.0
+        exit_diff = true_exit_kg - exit_plan
+        if issues:
+            explanation = " ◄ ".join(issues)
+        else:
+            od_note = f"القطر OD متطابق مع السادة ({od1_plan:.1f} ≈ {od_plain_cm:.1f} سم)" if od_profile_match == "MATCH PLAIN ✓" else f"فرق القطر عن السادة {od_plain_cm - od1_plan:+.1f} سم"
+            coat_note = f"الطلاء ({'طبقتين 45µm' if coat_mode=='double' else 'طبقة 25µm'}) يضيف +{exit_pct_true:.1f}% (فارق {exit_diff:+.0f} كغ عن فرضية +5%)"
+            explanation = f"✔ سليم للتشغيل: التريم طبيعي ({total_trim:.1f} مم) | الطول والوزن ضمن حدود العميل | {od_note} | {coat_note}"
 
         coils.append({
             "row": r,
@@ -276,35 +305,36 @@ def parse_production_plan(wb_val, wb_form, params=DEFAULT_PARAMS):
             "slit_sum": slit_sum,
             "total_trim": total_trim,
             "true_abn_trim": true_abn_trim,
-            "abn_trim_plan": abn_trim_plan if abn_trim_plan is not None else 0.0,
+            "abn_trim_plan": abn_trim_plan,
             "sz1": sz1,
-            "w1_plan": w1_plan if w1_plan is not None else 0.0,
+            "w1_plan": w1_plan,
             "true_w1_kg": true_w1_kg,
             "slit_min": slit_min,
             "slit_max": slit_max,
             "id_mm": id_mm,
             "spool": spool,
             "id_eff": id_eff,
-            "plan_len": plan_len if plan_len is not None else 0.0,
+            "plan_len": plan_len,
             "true_len_m": true_len_m,
             "surface_area_m2": surface_area_m2,
             "dry_paint_kg": dry_paint_kg,
             "true_exit_kg": true_exit_kg,
             "wet_paint_kg": wet_paint_kg,
-            "od1_plan": od1_plan if od1_plan is not None else 0.0,
+            "od1_plan": od1_plan,
             "od_plain_cm": od_plain_cm,
             "od_diamond_cm": od_diamond_cm,
             "od_stucco_cm": od_stucco_cm,
+            "od_profile_match": od_profile_match,
             "severity": severity,
-            "issues": " | ".join(issues) if issues else "OK - Cleared for Production",
-            "issue_list": issues,
+            "issues": explanation,
+            "raw_issues": " | ".join(issues) if issues else "OK",
         })
 
     return coils, trials
 
 
 def parse_slitting_only(wb_val, params=DEFAULT_PARAMS):
-    """Parses 'Slitting only' sheet, automatically detecting & normalizing column shifts (Format A/B/C)."""
+    """Parses 'Slitting only' sheet, detecting shifts and generating clear explanations."""
     sheet_name = None
     for name in wb_val.sheetnames:
         if "slitting" in name.lower():
@@ -334,7 +364,6 @@ def parse_slitting_only(wb_val, params=DEFAULT_PARAMS):
             thk = _safe_float(row_vals[5])
             wid = _safe_float(row_vals[7])
             entry = _safe_float(row_vals[8], wt)
-            exit_q = _safe_float(row_vals[9], entry)
             seg = int(_safe_float(row_vals[10], 1) or 1)
             alloy = "3003"
             slits = []
@@ -348,7 +377,7 @@ def parse_slitting_only(wb_val, params=DEFAULT_PARAMS):
             for v in row_vals[20:45]:
                 if v in (406, 508):
                     id_mm = float(v)
-            layout_status = "Aligned (Format A)"
+            layout_status = "MATCH ✓ (Aligned)"
             shifted = False
 
         elif x1 == 12:
@@ -358,7 +387,6 @@ def parse_slitting_only(wb_val, params=DEFAULT_PARAMS):
             thk = _safe_float(row_vals[10])
             wid = _safe_float(row_vals[12])
             entry = _safe_float(row_vals[15], wt)
-            exit_q = _safe_float(row_vals[16], entry)
             seg = int(_safe_float(row_vals[20], 1) or 1)
             slits = []
             for sc, szc, wc, odc in [(21, 23, 24, 25), (26, 28, 29, 30), (31, 33, 34, 35), (36, 38, 39, 40)]:
@@ -374,7 +402,7 @@ def parse_slitting_only(wb_val, params=DEFAULT_PARAMS):
                     id_mm = float(row_vals[idx_c])
                     if row_vals[idx_c - 1] in ("YES", "NO"):
                         spool = str(row_vals[idx_c - 1])
-            layout_status = "SHIFTED +5 Cols (Format B)"
+            layout_status = "SHIFTED +5 Cols ⚠"
             shifted = True
 
         elif x1 == 14:
@@ -384,7 +412,6 @@ def parse_slitting_only(wb_val, params=DEFAULT_PARAMS):
             thk = _safe_float(row_vals[12])
             wid = _safe_float(row_vals[14])
             entry = _safe_float(row_vals[17], wt)
-            exit_q = _safe_float(row_vals[18], entry)
             seg = int(_safe_float(row_vals[22], 1) or 1)
             slits = []
             for sc, szc, wc, odc in [(23, 25, 26, 27), (28, 30, 31, 32), (33, 35, 36, 37), (38, 40, 41, 42)]:
@@ -395,7 +422,7 @@ def parse_slitting_only(wb_val, params=DEFAULT_PARAMS):
                         slits.append((int(cnt), sz, _safe_float(row_vals[wc]), _safe_float(row_vals[odc])))
             id_mm = float(row_vals[52]) if len(row_vals) > 52 and row_vals[52] in (406, 508) else 508.0
             spool = str(row_vals[51]) if len(row_vals) > 51 and row_vals[51] in ("YES", "NO") else "NO"
-            layout_status = "SHIFTED +7 Cols (Format C)"
+            layout_status = "SHIFTED +7 Cols ⚠"
             shifted = True
         else:
             continue
@@ -424,18 +451,20 @@ def parse_slitting_only(wb_val, params=DEFAULT_PARAMS):
         issues = []
         severity = "PASS"
         if shifted:
-            issues.append(f"Column shift detected ({layout_status})")
+            issues.append(f"خلل تنسيق: الصف منزاح ({layout_status}) وتم تصحيحه آلياً هنا")
             severity = "WARNING"
         if total_trim < params["min_trim_mm"]:
-            issues.append(f"Insufficient trim ({total_trim:.1f}mm)")
+            issues.append(f"تريم غير كافٍ ({total_trim:.1f} مم < 6 مم)")
             severity = "CRITICAL"
         elif scrap_pct > 0.15:
-            issues.append(f"EXTREME SCRAP: {total_trim:.1f}mm ({scrap_pct*100:.1f}%)")
+            issues.append(f"هالك سكراب حرج جداً: {total_trim:.1f} مم ({scrap_pct*100:.1f}% من عرض الكويل) — يوصى بتبديل الكويل الأم أو أخذ موافقة الإدارة")
             severity = "CRITICAL"
         elif total_trim > params["max_normal_trim_mm"] or scrap_pct > params["high_scrap_pct"]:
-            issues.append(f"High trim: {total_trim:.1f}mm ({scrap_pct*100:.1f}%)")
+            issues.append(f"تريم مرتفع: {total_trim:.1f} مم ({scrap_pct*100:.1f}%)")
             if severity == "PASS":
                 severity = "WARNING"
+
+        explanation = " ◄ ".join(issues) if issues else f"✔ سليم للتشريح: الأعمدة محاذية والتريم مقبول ({total_trim:.1f} مم) | القطر يطابق السادة ({od1_plan:.1f} ≈ {od_plain:.1f} سم)"
 
         records.append({
             "row": r, "so": str(so or ""), "customer": str(cust or ""), "man": str(man or ""),
@@ -445,55 +474,89 @@ def parse_slitting_only(wb_val, params=DEFAULT_PARAMS):
             "id_mm": id_mm, "spool": spool, "id_eff": id_eff, "true_len_m": true_len_m,
             "od1_plan": od1_plan, "od_plain_cm": od_plain, "od_diamond_cm": od_diam, "od_stucco_cm": od_stuc,
             "layout_status": layout_status, "shifted": shifted,
-            "severity": severity, "issues": " | ".join(issues) if issues else "OK"
+            "severity": severity, "issues": explanation
         })
 
     return records
 
 
 # ==============================================================================
-# 3. MANAGEMENT-GRADE EXCEL WORKBOOK GENERATOR (LIVE FORMULAS + CHARTS)
+# 3. V2 VISUAL MANAGEMENT-GRADE EXCEL WORKBOOK GENERATOR
 # ==============================================================================
-def generate_audit_excel(coils, trials, slit_only, params=DEFAULT_PARAMS, source_filename="Production Plan"):
-    """Generates a 5-tab, management-ready Excel audit workbook with dynamic formulas & charts."""
+def generate_audit_excel_v2(coils, trials, slit_only, params=DEFAULT_PARAMS, source_filename="Production Plan"):
+    """
+    Generates V2 5-tab Excel workbook with:
+      - Color-coded OLD (Planner) vs NEW (Engineering) columns
+      - Live formula MATCH / MINOR DIFF / MISMATCH / EMBOSSING MATCH columns
+      - 2-tier grouped super-headers + Color Legend bar
+      - Rich bilingual explanations on every coil and Dashboard Old-vs-New scorecard
+    """
     wb = openpyxl.Workbook()
 
-    # Palette & Styles (Executive Navy / Slate / Status Fills)
+    # Semantic Color Palette
     NAVY = "0F2942"
     SLATE = "1E3A5F"
-    ACCENT_BLUE = "0284C7"
+    # OLD (Planner) tones — Warm Gray-Slate
+    OLD_HDR_BG = "475569"
+    OLD_CELL_BG = "F1F5F9"
+    OLD_CELL_FG = "334155"
+    # NEW (Engineering Audit) tones — Crisp Steel Blue
+    NEW_HDR_BG = "0369A1"
+    NEW_CELL_BG = "E0F2FE"
+    NEW_CELL_FG = "0C4A6E"
+    # CHECK / MATCH header — Deep Teal
+    CHK_HDR_BG = "115E59"
+    # Group Super-header tones
+    GRP_ID = "0F2942"
+    GRP_TRIM = "1E3A5F"
+    GRP_LEN = "312E81"
+    GRP_COAT = "075985"
+    GRP_W1 = "334155"
+    GRP_OD = "115E59"
+    GRP_DEC = "1E293B"
+    # Semantic Status Fills
+    GREEN_BG, GREEN_FG = "DCFCE7", "166534"     # MATCH / PASS
+    AMBER_BG, AMBER_FG = "FEF3C7", "92400E"     # MINOR DIFF / WARNING / MISSING
+    RED_BG, RED_FG = "FEE2E2", "991B1B"         # MISMATCH / CRITICAL / CORRUPT
+    TEAL_BG, TEAL_FG = "CCFBF1", "115E59"       # MATCH DIAMOND
+    PURP_BG, PURP_FG = "EDE9FE", "5B21B6"       # MATCH STUCCO
+    INPUT_BG, INPUT_FG = "DBEAFE", "1D4ED8"     # Editable input parameters
     SUBHEADER = "E2E8F0"
     ZEBRA = "F8FAFC"
-    INPUT_BG = "DBEAFE"
-    GREEN_BG, GREEN_FG = "DCFCE7", "166534"
-    AMBER_BG, AMBER_FG = "FEF3C7", "92400E"
-    RED_BG, RED_FG = "FEE2E2", "991B1B"
 
     thin_side = Side(style="thin", color="CBD5E1")
     med_navy = Side(style="medium", color=NAVY)
     border_cell = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
     border_header = Border(left=thin_side, right=thin_side, top=med_navy, bottom=med_navy)
 
-    f_title = Font(name="Calibri", size=16, bold=True, color="FFFFFF")
+    f_title = Font(name="Calibri", size=15, bold=True, color="FFFFFF")
     f_sub = Font(name="Calibri", size=10, italic=True, color="E2E8F0")
-    f_sec = Font(name="Calibri", size=12, bold=True, color=NAVY)
     f_hdr = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+    f_grp = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
     f_data = Font(name="Calibri", size=10, color="0F172A")
     f_bold = Font(name="Calibri", size=10, bold=True, color="0F172A")
-    f_input = Font(name="Calibri", size=10, bold=True, color="1D4ED8")
+    f_old = Font(name="Calibri", size=10, color=OLD_CELL_FG)
+    f_new = Font(name="Calibri", size=10, bold=True, color=NEW_CELL_FG)
+    f_input = Font(name="Calibri", size=10, bold=True, color=INPUT_FG)
 
     fill_navy = PatternFill("solid", fgColor=NAVY)
     fill_slate = PatternFill("solid", fgColor=SLATE)
+    fill_old_hdr = PatternFill("solid", fgColor=OLD_HDR_BG)
+    fill_old_cell = PatternFill("solid", fgColor=OLD_CELL_BG)
+    fill_new_hdr = PatternFill("solid", fgColor=NEW_HDR_BG)
+    fill_new_cell = PatternFill("solid", fgColor=NEW_CELL_BG)
+    fill_chk_hdr = PatternFill("solid", fgColor=CHK_HDR_BG)
     fill_sub = PatternFill("solid", fgColor=SUBHEADER)
     fill_zebra = PatternFill("solid", fgColor=ZEBRA)
     fill_input = PatternFill("solid", fgColor=INPUT_BG)
     fill_green = PatternFill("solid", fgColor=GREEN_BG)
     fill_amber = PatternFill("solid", fgColor=AMBER_BG)
     fill_red = PatternFill("solid", fgColor=RED_BG)
+    fill_teal = PatternFill("solid", fgColor=TEAL_BG)
+    fill_purp = PatternFill("solid", fgColor=PURP_BG)
 
     al_center = Alignment(horizontal="center", vertical="center", wrap_text=True)
     al_left = Alignment(horizontal="left", vertical="center", wrap_text=True)
-    al_right = Alignment(horizontal="right", vertical="center")
 
     def style_banner(ws, max_col, title, subtitle):
         ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=max_col)
@@ -505,29 +568,56 @@ def generate_audit_excel(coils, trials, slit_only, params=DEFAULT_PARAMS, source
         ws.row_dimensions[1].height = 30
         ws.row_dimensions[2].height = 20
 
-    def apply_status_cf(ws, col_letter, start_r, end_r):
-        rng = f"{col_letter}{start_r}:{col_letter}{end_r}"
-        ws.conditional_formatting.add(rng, CellIsRule(operator="equal", formula=['"PASS"'], fill=fill_green, font=Font(bold=True, color=GREEN_FG)))
-        ws.conditional_formatting.add(rng, CellIsRule(operator="equal", formula=['"WARNING"'], fill=fill_amber, font=Font(bold=True, color=AMBER_FG)))
-        ws.conditional_formatting.add(rng, CellIsRule(operator="equal", formula=['"CRITICAL"'], fill=fill_red, font=Font(bold=True, color=RED_FG)))
+    def add_color_legend_row(ws, row_idx, blocks):
+        """Renders a crisp color-key legend bar across Row 3."""
+        ws.row_dimensions[row_idx].height = 24
+        for (c1, c2, text, fill_obj, font_color) in blocks:
+            if c2 > c1:
+                ws.merge_cells(start_row=row_idx, start_column=c1, end_row=row_idx, end_column=c2)
+            cell = ws.cell(row_idx, c1, text)
+            cell.fill = fill_obj
+            cell.font = Font(name="Calibri", size=9, bold=True, color=font_color)
+            cell.alignment = al_center
+            for cc in range(c1, c2 + 1):
+                ws.cell(row_idx, cc).border = border_cell
 
-    def auto_fit(ws, min_w=9, max_w=42):
+    def apply_match_cf(ws, col_letter, start_r, end_r):
+        rng = f"{col_letter}{start_r}:{col_letter}{end_r}"
+        for val, fl, fg in [
+            ('"MATCH ✓"', fill_green, GREEN_FG),
+            ('"MATCH PLAIN ✓"', fill_green, GREEN_FG),
+            ('"PASS"', fill_green, GREEN_FG),
+            ('"MATCH DIAMOND ✓"', fill_teal, TEAL_FG),
+            ('"MATCH STUCCO ✓"', fill_purp, PURP_FG),
+            ('"MINOR DIFF ~"', fill_amber, AMBER_FG),
+            ('"MISSING ⚠"', fill_amber, AMBER_FG),
+            ('"WARNING"', fill_amber, AMBER_FG),
+            ('"MISMATCH ✗"', fill_red, RED_FG),
+            ('"CORRUPT ✗"', fill_red, RED_FG),
+            ('"CRITICAL"', fill_red, RED_FG),
+        ]:
+            ws.conditional_formatting.add(
+                rng,
+                CellIsRule(operator="equal", formula=[val], fill=fl, font=Font(name="Calibri", size=10, bold=True, color=fg))
+            )
+
+    def auto_fit(ws, min_w=10, max_w=46):
         for col in ws.columns:
             col_let = get_column_letter(col[0].column)
             best = min_w
             for cell in col:
-                if cell.row <= 2:
+                if cell.row <= 4:
                     continue
                 val = str(cell.value or "")
                 if val.startswith("="):
-                    best = max(best, 12)
+                    best = max(best, 13)
                 else:
                     lines = val.split("\n")
                     longest = max(len(l) for l in lines) if lines else 0
                     best = max(best, longest + 3)
             ws.column_dimensions[col_let].width = min(max(best, min_w), max_w)
 
-    # Create all 5 worksheets
+    # Create 5 sheets
     ws_dash = wb.active
     ws_dash.title = "Executive Dashboard"
     ws_crit = wb.create_sheet("Critical Action Items")
@@ -541,24 +631,31 @@ def generate_audit_excel(coils, trials, slit_only, params=DEFAULT_PARAMS, source
     audit_date = datetime.date.today().strftime("%Y-%m-%d")
 
     # ==========================================================================
-    # TAB 1: EXECUTIVE DASHBOARD (Parameters Table at B8:B19 referenced by all sheets!)
+    # TAB 1: EXECUTIVE DASHBOARD (Parameters B8:B19 + Color Legend + Old-vs-New)
     # ==========================================================================
     style_banner(
         ws_dash, 12,
-        "ORBIT ALUMINUM INDUSTRIES — PRODUCTION PLAN ENGINEERING AUDIT REPORT",
-        f"Source File: {source_filename}  |  Audit Date: {audit_date}  |  Prepared by: Slitting & Packaging Engineering"
+        "ORBIT ALUMINUM — PRODUCTION PLAN VISUAL AUDIT REPORT (OLD PLAN vs. NEW ENGINEERING)",
+        f"Source: {source_filename}  |  Audit Date: {audit_date}  |  Color-Coded Old-vs-New Verification & Management Sign-Off"
     )
 
-    # Verdict Strip (Row 4)
+    add_color_legend_row(ws_dash, 3, [
+        (1, 2, "⬜ رمادي = القيم القديمة (OLD Planner Plan)", fill_old_cell, OLD_CELL_FG),
+        (3, 4, "🟦 أزرق = القيم الجديدة (NEW Engineering)", fill_new_cell, NEW_CELL_FG),
+        (5, 6, "🟩 أخضر = تطابق تام (MATCH ✓ / PASS)", fill_green, GREEN_FG),
+        (7, 8, "🟨 أصفر = فرق طفيف / مراجعة (MINOR DIFF ~)", fill_amber, AMBER_FG),
+        (9, 10, "🟥 أحمر = عدم تطابق / خطأ حرج (MISMATCH ✗)", fill_red, RED_FG),
+        (11, 12, "🟪 تيل/بنفسجي = تطابق نقشة (Diamond / Stucco)", fill_teal, TEAL_FG),
+    ])
+
     pp_crit_cnt = sum(1 for c in coils if c["severity"] == "CRITICAL")
-    pp_warn_cnt = sum(1 for c in coils if c["severity"] == "WARNING")
     so_crit_cnt = sum(1 for c in slit_only if c["severity"] == "CRITICAL")
     so_shift_cnt = sum(1 for c in slit_only if c["shifted"])
     verdict_txt = (
-        f"AUDIT VERDICT: CONDITIONAL HOLD — {pp_crit_cnt} Critical Coils (Production Plan), "
-        f"{so_crit_cnt} Extreme-Scrap Coils & {so_shift_cnt} Misaligned Rows (Slitting Only). Resolve Critical Items Before Execution."
+        f"⚠ قرار التدقيق الهندسي: تعليق مشروط (CONDITIONAL HOLD) — يوجد {pp_crit_cnt} كويل بأخطاء حرجة في خطة الطلاء، "
+        f"و{so_crit_cnt} كويل بهالك سكراب حرج + {so_shift_cnt} صف منزاح الأعمدة في ورقة التشريح فقط. يرجى اعتماد التصحيحات قبل التشغيل."
         if (pp_crit_cnt + so_crit_cnt) > 0
-        else "AUDIT VERDICT: APPROVED FOR PRODUCTION — All Coils Cleared."
+        else "✔ قرار التدقيق الهندسي: معتمد للتشغيل (APPROVED FOR PRODUCTION)"
     )
     ws_dash.merge_cells("A4:L4")
     vcell = ws_dash["A4"]
@@ -566,133 +663,228 @@ def generate_audit_excel(coils, trials, slit_only, params=DEFAULT_PARAMS, source
     vcell.font = Font(name="Calibri", size=11, bold=True, color=RED_FG if (pp_crit_cnt + so_crit_cnt) > 0 else GREEN_FG)
     vcell.fill = fill_red if (pp_crit_cnt + so_crit_cnt) > 0 else fill_green
     vcell.alignment = al_center
-    ws_dash.row_dimensions[4].height = 26
+    ws_dash.row_dimensions[4].height = 28
 
-    # Left Block: Engineering Constants (Rows 6..19, Cols A..D) — BLUE INPUTS
-    ws_dash["A6"] = "ENGINEERING PARAMETERS & CALIBRATION CONSTANTS (Editable Inputs)"
+    # Editable Engineering Parameters Table (Rows 6..19, Cols A..D)
     ws_dash.merge_cells("A6:D6")
-    ws_dash["A6"].font = f_hdr
-    ws_dash["A6"].fill = fill_navy
-    ws_dash["A6"].alignment = al_left
+    ws_dash["A6"] = "⚙️ ثوابت المعايرة الهندسية (Editable Engineering Inputs)"
+    ws_dash["A6"].font, ws_dash["A6"].fill, ws_dash["A6"].alignment = f_hdr, fill_navy, al_left
 
-    param_headers = ["Parameter", "Value", "Unit", "Engineering Basis"]
-    for ci, h in enumerate(param_headers, 1):
-        cell = ws_dash.cell(7, ci, h)
-        cell.font, cell.fill, cell.alignment, cell.border = f_bold, fill_sub, al_center, border_cell
+    for ci, h in enumerate(["المعامل (Parameter)", "القيمة", "الوحدة", "المرجع الهندسي (Basis)"], 1):
+        c = ws_dash.cell(7, ci, h)
+        c.font, c.fill, c.alignment, c.border = f_bold, fill_sub, al_center, border_cell
 
     param_rows = [
-        ("Single Coat DFT", params["dft_single_um"], "µm", "Standard 1-coat total film", "0.0"),
-        ("Double Coat DFT", params["dft_double_um"], "µm", "Standard 2-coat total film", "0.0"),
-        ("Dry Paint Film Density", params["rho_dry_paint"], "g/cm³", "Cured PE/PUPA film density", "0.00"),
-        ("Wet Paint Density", params["rho_wet_paint"], "g/cm³", "Liquid paint density", "0.00"),
-        ("Paint Volume Solids (VS)", params["volume_solids"], "%", "Solid content ratio", "0.0%"),
-        ("Packing Factor — Plain Coated", params["pf_plain_coated"], "%", "Non-embossed coated strip", "0.0%"),
-        ("Packing Factor — Plain Mill", params["pf_plain_mill"], "%", "Non-embossed bare metal", "0.0%"),
-        ("Packing Factor — Diamond", params["pf_diamond"], "%", "Diamond emboss (+6 to 7 cm OD)", "0.0%"),
-        ("Packing Factor — Stucco", params["pf_stucco"], "%", "Stucco emboss (+14 to 20 cm OD)", "0.0%"),
-        ("Spool ID Addition (Spool=YES)", params["spool_id_add_mm"], "mm", "2 × 10 mm carton core wall", "0.0"),
-        ("Minimum Safe Trim (Zero Ref)", params["min_trim_mm"], "mm", "Camera & knife zero offset", "0.0"),
-        ("Max Normal Trim Threshold", params["max_normal_trim_mm"], "mm", "Flags high scrap above limit", "0.0"),
+        ("Single Coat DFT (طبقة واحدة)", params["dft_single_um"], "µm", "سماكة الطلاء الجاف للطبقة الواحدة", "0.0"),
+        ("Double Coat DFT (طبقتان)", params["dft_double_um"], "µm", "سماكة الطلاء الجاف للطبقتين", "0.0"),
+        ("Dry Paint Density (كثافة الجاف)", params["rho_dry_paint"], "g/cm³", "كثافة طبقة الدهان الجافة بعد الفرن", "0.00"),
+        ("Wet Paint Density (كثافة السائل)", params["rho_wet_paint"], "g/cm³", "كثافة الدهان السائل بالمستودع", "0.00"),
+        ("Volume Solids (المواد الصلبة)", params["volume_solids"], "%", "نسبة المواد الصلبة في الدهان", "0.0%"),
+        ("PF — Plain Coated (سادة مطلي)", params["pf_plain_coated"], "%", "معامل الرص للكويل المطلي السادة", "0.0%"),
+        ("PF — Plain Mill (سادة خام)", params["pf_plain_mill"], "%", "معامل الرص للألمنيوم بدون طلاء", "0.0%"),
+        ("PF — Diamond (نقشة دايموند)", params["pf_diamond"], "%", "يزيد القطر ~6 إلى 7 سم عن السادة", "0.0%"),
+        ("PF — Stucco (نقشة ستوكو)", params["pf_stucco"], "%", "يزيد القطر ~14 إلى 20 سم عن السادة", "0.0%"),
+        ("Spool ID Add (إضافة السبول)", params["spool_id_add_mm"], "mm", "سماكة جدار الكرتون (2 × 10 مم)", "0.0"),
+        ("Min Safe Trim (صفر التريم)", params["min_trim_mm"], "mm", "صفر القياس للكاميرا والسكاكين", "0.0"),
+        ("Max Normal Trim (سقف التريم)", params["max_normal_trim_mm"], "mm", "تنبيه السكراب العالي فوق هذا الحد", "0.0"),
     ]
     for idx_p, (pname, pval, punit, pdesc, pfmt) in enumerate(param_rows, 8):
-        c_n = ws_dash.cell(idx_p, 1, pname)
+        ws_dash.cell(idx_p, 1, pname).font = f_bold
+        ws_dash.cell(idx_p, 1).alignment = al_left
         c_v = ws_dash.cell(idx_p, 2, pval)
-        c_u = ws_dash.cell(idx_p, 3, punit)
-        c_d = ws_dash.cell(idx_p, 4, pdesc)
-        c_n.font, c_n.alignment, c_n.border = f_bold, al_left, border_cell
-        c_v.font, c_v.fill, c_v.alignment, c_v.border, c_v.number_format = f_input, fill_input, al_center, border_cell, pfmt
-        c_u.font, c_u.alignment, c_u.border = f_data, al_center, border_cell
-        c_d.font, c_d.alignment, c_d.border = f_data, al_left, border_cell
+        c_v.font, c_v.fill, c_v.alignment, c_v.number_format = f_input, fill_input, al_center, pfmt
+        ws_dash.cell(idx_p, 3, punit).alignment = al_center
+        ws_dash.cell(idx_p, 3).font = f_data
+        ws_dash.cell(idx_p, 4, pdesc).alignment = al_left
+        ws_dash.cell(idx_p, 4).font = f_data
+        for ci in range(1, 5):
+            ws_dash.cell(idx_p, ci).border = border_cell
 
     # ==========================================================================
-    # TAB 3: PRODUCTION PLAN AUDIT (Live Formulas referencing Dashboard!$B$8:$B$19)
+    # TAB 3: PRODUCTION PLAN AUDIT (COLOR-CODED OLD vs NEW + MATCH CHECKS)
     # ==========================================================================
-    pp_headers = [
-        "Orig Row", "Sales Order", "Customer", "MAN #", "Color Name", "Type", "Alloy", "Density",
-        "Thk (mm)", "Width (mm)", "Coil Wt (kg)", "Balance (kg)", "Entry QTY (kg)",
-        "Slit Plan", "Total Slits (mm)", "Total Trim (mm)", "True Abn. Trim (mm)", "Plan Abn. Trim (mm)", "Scrap %",
-        "Coat Mode", "Target DFT (µm)", "True Length (m)", "Surface Area (m²)",
-        "Dry Paint Added (kg)", "True EXIT Wt (kg)", "Plan EXIT Wt (kg)", "EXIT Var (kg)",
-        "True Wet Paint (kg)", "Plan Paint (kg)", "Paint Var (kg)",
-        "SEG", "W1 Plan (kg)", "W1 True (kg)", "SLIT MIN", "SLIT MAX",
-        "ID (mm)", "Spool", "Eff ID (mm)", "Plan OD1 (cm)", "OD Plain (cm)", "OD Diamond (cm)", "OD Stucco (cm)", "OD Var vs Plain (cm)",
-        "Audit Status", "Engineering Audit Findings"
+    pp_col_defs = [
+        ("الصف\nRow", "id"), ("أمر البيع\nSales Order", "id"), ("العميل\nCustomer", "id"), ("رقم الكويل\nMAN #", "id"),
+        ("اللون\nColor", "id"), ("النوع\nType", "id"), ("السبيكة\nAlloy", "id"), ("الكثافة\nρ", "id"),
+        ("السماكة\nThk (mm)", "id"), ("العرض\nWidth (mm)", "id"), ("وزن الكويل\nCoil Wt", "id"), ("الرصيد\nBalance", "id"), ("وزن الدخول\nEntry QTY", "id"),
+
+        ("خطة التشريح\nSlit Plan", "id"), ("مجموع الشرحات\nSlits (mm)", "id"),
+        ("[NEW] إجمالي التريم\nTotal Trim (mm)", "new"), ("[OLD] تريم الخطة\nPlan Abn.Trim", "old"),
+        ("[NEW] التريم الفعلي\nTrue Abn.Trim", "new"), ("[CHECK] تطابق التريم\nTrim Match", "chk"),
+
+        ("[OLD] طول الخطة\nPlan Len (m)", "old"), ("[NEW] الطول الفعلي\nTrue Len (m)", "new"),
+        ("فرق الطول\nLen Diff (m)", "diff"), ("[CHECK] تطابق الطول\nLength Match", "chk"),
+
+        ("نظام الطلاء\nCoat Mode", "id"), ("السماكة\nDFT (µm)", "new"), ("المساحة\nArea (m²)", "new"), ("[NEW] وزن الدهان الجاف\nDry Paint (kg)", "new"),
+        ("[OLD] خروج الخطة (+5%)\nPlan EXIT (kg)", "old"), ("[NEW] الخروج الحقيقي\nTrue EXIT (kg)", "new"),
+        ("فرق الوزن\nEXIT Diff (kg)", "diff"), ("[CHECK] تطابق الوزن\nEXIT Wt Match", "chk"),
+        ("[OLD] دهان الخطة\nPlan Paint (kg)", "old"), ("[NEW] الدهان السائل الفعلي\nTrue Wet Paint", "new"),
+        ("فرق الدهان\nPaint Diff (kg)", "diff"), ("[CHECK] تطابق الدهان\nPaint Match", "chk"),
+
+        ("الدفعات\nSEG", "id"), ("[OLD] وزن الشرحة\nPlan W1 (kg)", "old"), ("[NEW] وزن الشرحة الفعلي\nTrue W1 (kg)", "new"),
+        ("فرق W1\nW1 Diff (kg)", "diff"), ("[CHECK] تطابق W1\nW1 Match", "chk"), ("الحد الأدنى\nSLIT MIN", "id"), ("الحد الأقصى\nSLIT MAX", "id"),
+
+        ("القلب\nID", "id"), ("سبول\nSpool", "id"), ("القطر الفعال\nEff ID", "new"),
+        ("[OLD] قطر الخطة\nPlan OD1 (cm)", "old"), ("[NEW] قطر سادة\nOD Plain (cm)", "new"),
+        ("[NEW] قطر دايموند\nOD Diamond (cm)", "new"), ("[NEW] قطر ستوكو\nOD Stucco (cm)", "new"),
+        ("[CHECK] تطابق القطر والنقشة\nOD Profile Match", "chk"),
+
+        ("القرار النهائي\nAudit Status", "status"),
+        ("التوضيح الهندسي المفصل (المقارنة والسبب والإجراء المطلوب)\nDetailed Engineering Explanation", "note"),
     ]
-    n_pp_cols = len(pp_headers)
+    n_pp_cols = len(pp_col_defs)
+
     style_banner(
         ws_pp, n_pp_cols,
-        "PRODUCTION PLAN — FULL COIL-BY-COIL ENGINEERING AUDIT",
-        "Live Dynamic Formulas Linked to Executive Dashboard Parameters | Single = 25 µm, Double = 45 µm | OD Checked for Plain / Diamond / Stucco"
+        "PRODUCTION PLAN AUDIT — SIDE-BY-SIDE OLD (PLANNER) vs. NEW (ENGINEERING) VERIFICATION",
+        "Color-Coded Comparison: Gray = OLD Plan | Blue = NEW Engineering | Green = MATCH ✓ | Amber = MINOR DIFF ~ | Red = MISMATCH ✗"
     )
+    add_color_legend_row(ws_pp, 3, [
+        (1, 8, "⬜ رمادي [OLD] = قيمة خطة التخطيط القديمة", fill_old_cell, OLD_CELL_FG),
+        (9, 16, "🟦 أزرق [NEW] = القيمة الهندسية المحسوبة الجديدة", fill_new_cell, NEW_CELL_FG),
+        (17, 25, "🟩 أخضر = MATCH ✓ (تطابق ضمن السماحية الهندسية)", fill_green, GREEN_FG),
+        (26, 34, "🟨 أصفر = MINOR DIFF ~ / MISSING ⚠ (فرق طفيف / مفقود)", fill_amber, AMBER_FG),
+        (35, 43, "🟥 أحمر = MISMATCH ✗ / CRITICAL (عدم تطابق يتطلب تصحيح)", fill_red, RED_FG),
+        (44, 52, "🟪 تيل/بنفسجي = تطابق نقشة Diamond أو Stucco", fill_teal, TEAL_FG),
+    ])
 
-    for ci, h in enumerate(pp_headers, 1):
-        c = ws_pp.cell(4, ci, h)
-        c.font, c.fill, c.alignment, c.border = f_hdr, fill_navy, al_center, border_header
-    ws_pp.row_dimensions[4].height = 30
+    pp_groups = [
+        (1, 13, "1. COIL IDENTITY — بيانات الكويل الأساسية", GRP_ID),
+        (14, 19, "2. TRIM & SCRAP — التريم والسكراب (قديم vs جديد)", GRP_TRIM),
+        (20, 23, "3. LINEAR LENGTH — الطول الخطي (قديم vs جديد)", GRP_LEN),
+        (24, 35, "4. COATING, EXIT WEIGHT & PAINT — الطلاء والوزن النهائي (25µm / 45µm)", GRP_COAT),
+        (36, 42, "5. SLIT WEIGHT W1 — وزن الشرحة وحدود العميل (قديم vs جديد)", GRP_W1),
+        (43, 50, "6. OUTER DIAMETER OD — القطر الخارجي وأثر النقشات (Plain / Diamond / Stucco)", GRP_OD),
+        (51, 52, "7. DECISION & EXPLANATION — القرار والتوضيح", GRP_DEC),
+    ]
+    ws_pp.row_dimensions[4].height = 24
+    for c1, c2, gtitle, gcol in pp_groups:
+        ws_pp.merge_cells(start_row=4, start_column=c1, end_row=4, end_column=c2)
+        gc = ws_pp.cell(4, c1, gtitle)
+        gc.font = f_grp
+        gc.fill = PatternFill("solid", fgColor=gcol)
+        gc.alignment = al_center
+        for cc in range(c1, c2 + 1):
+            ws_pp.cell(4, cc).border = border_header
 
-    pp_start_row = 5
+    ws_pp.row_dimensions[5].height = 36
+    for ci, (h_txt, role) in enumerate(pp_col_defs, 1):
+        c = ws_pp.cell(5, ci, h_txt)
+        c.font = f_hdr
+        c.alignment = al_center
+        c.border = border_header
+        if role == "old":
+            c.fill = fill_old_hdr
+        elif role == "new":
+            c.fill = fill_new_hdr
+        elif role == "chk":
+            c.fill = fill_chk_hdr
+        elif role == "diff":
+            c.fill = fill_slate
+        else:
+            c.fill = fill_navy
+
+    pp_start_row = 6
+    D = "'Executive Dashboard'"
     for idx_c, rec in enumerate(coils):
         r = pp_start_row + idx_c
-        D = "'Executive Dashboard'"
         row_data = [
             rec["row"], rec["so"], rec["customer"], rec["man"], rec["color_name"], rec["type"], rec["alloy"], rec["rho"],
             rec["thk"], rec["wid"], rec["coil_wt"], rec["balance"], rec["entry"],
+
             rec["slit_plan"], rec["slit_sum"],
             f"=J{r}-O{r}",
-            f"=P{r}-{D}!$B$18",
             rec["abn_trim_plan"],
-            f"=IF(J{r}>0,P{r}/J{r},0)",
-            rec["coat_mode"],
-            f'=IF(T{r}="double",{D}!$B$9,{D}!$B$8)',
+            f"=P{r}-{D}!$B$18",
+            f'=IF(ABS(R{r}-Q{r})<=1.5,"MATCH ✓","MISMATCH ✗")',
+
+            rec["plan_len"],
             f"=(M{r}*1000)/(I{r}*J{r}*H{r})",
-            f"=V{r}*(J{r}/1000)",
-            f"=(W{r}*U{r}*{D}!$B$10)/1000",
-            f"=M{r}+X{r}",
+            f"=IF(T{r}>0,U{r}-T{r},0)",
+            f'=IF(T{r}<=0,"MISSING ⚠",IF(ABS(U{r}-T{r})/U{r}<=0.015,"MATCH ✓",IF(ABS(U{r}-T{r})/U{r}<=0.03,"MINOR DIFF ~","MISMATCH ✗")))',
+
+            rec["coat_mode"],
+            f'=IF(X{r}="double",{D}!$B$9,{D}!$B$8)',
+            f"=U{r}*(J{r}/1000)",
+            f"=(Z{r}*Y{r}*{D}!$B$10)/1000",
             rec["exit_plan"],
-            f"=Y{r}-Z{r}",
-            f"=(W{r}*(U{r}/{D}!$B$12)*{D}!$B$11)/1000",
+            f"=M{r}+AA{r}",
+            f"=AC{r}-AB{r}",
+            f'=IF(ABS(AC{r}-AB{r})/AC{r}<=0.02,"MATCH ✓",IF(ABS(AC{r}-AB{r})/AC{r}<=0.05,"MINOR DIFF ~","MISMATCH ✗"))',
             rec["req_paint_plan"],
-            f"=AB{r}-AC{r}",
+            f"=(Z{r}*(Y{r}/{D}!$B$12)*{D}!$B$11)/1000",
+            f"=AG{r}-AF{r}",
+            f'=IF(AF{r}<=0,"MISSING ⚠",IF(ABS(AG{r}-AF{r})/AG{r}<=0.10,"MATCH ✓",IF(ABS(AG{r}-AF{r})/AG{r}<=0.25,"MINOR DIFF ~","MISMATCH ✗")))',
+
             rec["seg"],
             rec["w1_plan"],
-            f"=IF(AND(J{r}>0,AE{r}>0),(Y{r}*({rec['sz1']}/J{r}))/AE{r},0)",
+            f"=IF(AND(J{r}>0,AJ{r}>0),(AC{r}*({rec['sz1']}/J{r}))/AJ{r},0)",
+            f"=IF(AK{r}>0,AL{r}-AK{r},0)",
+            f'=IF(AK{r}<=0,"MISSING ⚠",IF(ABS(AL{r}-AK{r})/AL{r}<=0.02,"MATCH ✓",IF(ABS(AL{r}-AK{r})/AL{r}<=0.05,"MINOR DIFF ~","MISMATCH ✗")))',
             rec["slit_min"] if rec["slit_min"] is not None else "",
             rec["slit_max"] if rec["slit_max"] is not None else "",
+
             rec["id_mm"],
             rec["spool"],
-            f'=AJ{r}+IF(AK{r}="YES",{D}!$B$17,0)',
+            f'=AQ{r}+IF(AR{r}="YES",{D}!$B$17,0)',
             rec["od1_plan"],
-            f"=SQRT(AL{r}^2+(4*(V{r}/AE{r})*1000*(I{r}+U{r}/1000))/(PI()*{D}!$B$13))/10",
-            f"=SQRT(AL{r}^2+(4*(V{r}/AE{r})*1000*(I{r}+U{r}/1000))/(PI()*{D}!$B$15))/10",
-            f"=SQRT(AL{r}^2+(4*(V{r}/AE{r})*1000*(I{r}+U{r}/1000))/(PI()*{D}!$B$16))/10",
-            f"=IF(AM{r}>0,AN{r}-AM{r},0)",
+            f"=SQRT(AS{r}^2+(4*(U{r}/AJ{r})*1000*(I{r}+Y{r}/1000))/(PI()*{D}!$B$13))/10",
+            f"=SQRT(AS{r}^2+(4*(U{r}/AJ{r})*1000*(I{r}+Y{r}/1000))/(PI()*{D}!$B$15))/10",
+            f"=SQRT(AS{r}^2+(4*(U{r}/AJ{r})*1000*(I{r}+Y{r}/1000))/(PI()*{D}!$B$16))/10",
+            f'=IF(AT{r}<=0,"MISSING ⚠",IF(OR(AT{r}<40,AT{r}>250),"CORRUPT ✗",IF(ABS(AT{r}-AU{r})<=3.5,"MATCH PLAIN ✓",IF(ABS(AT{r}-AV{r})<=3.5,"MATCH DIAMOND ✓",IF(ABS(AT{r}-AW{r})<=4,"MATCH STUCCO ✓","MISMATCH ✗")))))',
+
             rec["severity"],
             rec["issues"],
         ]
+
         num_fmts = {
             8: "0.000", 9: "0.00", 10: "#,##0.0", 11: "#,##0", 12: "#,##0", 13: "#,##0",
-            15: "#,##0.0", 16: "0.0", 17: "0.0", 18: "0.0", 19: "0.0%", 21: "0",
-            22: "#,##0.0", 23: "#,##0.0", 24: "#,##0.0", 25: "#,##0.0", 26: "#,##0.0", 27: "+#,##0.0;-#,##0.0;0.0",
+            15: "#,##0.0", 16: "0.0", 17: "0.0", 18: "0.0",
+            20: "#,##0.0", 21: "#,##0.0", 22: "+#,##0.0;-#,##0.0;0.0",
+            25: "0", 26: "#,##0", 27: "#,##0.0",
             28: "#,##0.0", 29: "#,##0.0", 30: "+#,##0.0;-#,##0.0;0.0",
-            32: "#,##0.0", 33: "#,##0.0", 34: "#,##0", 35: "#,##0",
-            36: "0", 38: "0", 39: "0.0", 40: "0.0", 41: "0.0", 42: "0.0", 43: "+0.0;-0.0;0.0"
+            32: "#,##0.0", 33: "#,##0.0", 34: "+#,##0.0;-#,##0.0;0.0",
+            37: "#,##0.0", 38: "#,##0.0", 39: "+#,##0.0;-#,##0.0;0.0", 41: "#,##0", 42: "#,##0",
+            43: "0", 45: "0", 46: "0.0", 47: "0.0", 48: "0.0", 49: "0.0"
         }
-        is_alt = (idx_c % 2 == 1)
+
+        ws_pp.row_dimensions[r].height = 24
         for ci, val in enumerate(row_data, 1):
+            role = pp_col_defs[ci - 1][1]
             c = ws_pp.cell(r, ci, val)
-            c.font = f_bold if ci in (4, 25, 44) else f_data
-            if is_alt:
-                c.fill = fill_zebra
             c.border = border_cell
-            c.alignment = al_left if ci in (2, 3, 4, 5, 14, 45) else al_center
+            c.alignment = al_left if ci in (2, 3, 4, 5, 14, 52) else al_center
+
+            if role == "old":
+                c.fill = fill_old_cell
+                c.font = f_old
+            elif role == "new":
+                c.fill = fill_new_cell
+                c.font = f_new
+            elif role == "diff":
+                c.font = f_bold
+                if idx_c % 2 == 1:
+                    c.fill = fill_zebra
+            elif role in ("chk", "status"):
+                c.font = f_bold
+            else:
+                c.font = f_bold if ci == 4 else f_data
+                if idx_c % 2 == 1:
+                    c.fill = fill_zebra
+
             if ci in num_fmts and val != "":
                 c.number_format = num_fmts[ci]
 
     pp_end_row = pp_start_row + len(coils) - 1
     tot_r = pp_end_row + 1
-    ws_pp.cell(tot_r, 1, "TOTAL").font = f_hdr
+    ws_pp.row_dimensions[tot_r].height = 24
+    ws_pp.cell(tot_r, 1, "TOTAL")
     ws_pp.cell(tot_r, 2, f"=COUNTA(D{pp_start_row}:D{pp_end_row})").number_format = '#,##0" Coils"'
-    for sum_col, fmt in [(11, "#,##0"), (13, "#,##0"), (22, "#,##0"), (23, "#,##0"), (24, "#,##0"), (25, "#,##0"), (26, "#,##0"), (27, "+#,##0;-#,##0;0"), (28, "#,##0"), (29, "#,##0"), (30, "+#,##0;-#,##0;0")]:
+    for sum_col, fmt in [
+        (11, "#,##0"), (13, "#,##0"), (20, "#,##0"), (21, "#,##0"), (22, "+#,##0;-#,##0;0"),
+        (26, "#,##0"), (27, "#,##0"), (28, "#,##0"), (29, "#,##0"), (30, "+#,##0;-#,##0;0"),
+        (32, "#,##0"), (33, "#,##0"), (34, "+#,##0;-#,##0;0")
+    ]:
         col_l = get_column_letter(sum_col)
         c = ws_pp.cell(tot_r, sum_col, f"=SUM({col_l}{pp_start_row}:{col_l}{pp_end_row})")
         c.number_format = fmt
@@ -702,50 +894,77 @@ def generate_audit_excel(coils, trials, slit_only, params=DEFAULT_PARAMS, source
 
     if trials:
         tr_hdr = tot_r + 2
-        ws_pp.merge_cells(start_row=tr_hdr, start_column=1, end_row=tr_hdr, end_column=8)
-        th = ws_pp.cell(tr_hdr, 1, f"EXCLUDED COLOR MATCHING TRIALS (CMR) — {len(trials)} Non-Production Rows Identified")
-        th.font, th.fill = f_bold, fill_amber
+        ws_pp.merge_cells(start_row=tr_hdr, start_column=1, end_row=tr_hdr, end_column=10)
+        th = ws_pp.cell(tr_hdr, 1, f"⚠ صفوف تجارب مطابقة الألوان المستبعدة من الإنتاج (CMR Trials — {len(trials)} Rows)")
+        th.font, th.fill, th.alignment = f_bold, fill_amber, al_left
         for idx_t, t in enumerate(trials, tr_hdr + 1):
-            ws_pp.cell(idx_t, 1, t["row"])
-            ws_pp.cell(idx_t, 2, t["so"])
-            ws_pp.cell(idx_t, 3, t["customer"])
-            ws_pp.cell(idx_t, 4, t["man"])
-            ws_pp.cell(idx_t, 5, t["color_name"])
-            ws_pp.cell(idx_t, 6, t["description"])
-            for ci in range(1, 7):
-                ws_pp.cell(idx_t, ci).fill = fill_amber
-                ws_pp.cell(idx_t, ci).border = border_cell
+            for ci, v in enumerate([t["row"], t["so"], t["customer"], t["man"], t["color_name"], t["description"]], 1):
+                cell = ws_pp.cell(idx_t, ci, v)
+                cell.fill, cell.border, cell.font = fill_amber, border_cell, f_data
 
-    apply_status_cf(ws_pp, "AR", pp_start_row, pp_end_row)
-    ws_pp.freeze_panes = "E5"
-    ws_pp.auto_filter.ref = f"A4:{get_column_letter(n_pp_cols)}{pp_end_row}"
+    for chk_col in ["S", "W", "AE", "AI", "AN", "AX", "AY"]:
+        apply_match_cf(ws_pp, chk_col, pp_start_row, pp_end_row)
+
+    ws_pp.freeze_panes = "E6"
+    ws_pp.auto_filter.ref = f"A5:{get_column_letter(n_pp_cols)}{pp_end_row}"
 
     # ==========================================================================
-    # TAB 4: SLITTING ONLY AUDIT (Normalized Schema + Shift Detection)
+    # TAB 4: SLITTING ONLY AUDIT (OLD vs NEW + ALIGNMENT + OD MATCH)
     # ==========================================================================
-    so_headers = [
-        "Orig Row", "Layout Alignment Check", "Sales Order", "Customer", "MAN #", "Alloy", "Density",
-        "Thk (mm)", "Width (mm)", "Entry Wt (kg)", "SEG", "Slit Plan", "Total Slits (mm)",
-        "Total Trim (mm)", "Scrap %", "True Length (m)", "W1 Plan (kg)", "W1 True (kg)",
-        "ID (mm)", "Spool", "Eff ID (mm)", "Plan OD1 (cm)", "OD Plain (cm)", "OD Diamond (cm)", "OD Stucco (cm)",
-        "Audit Status", "Engineering Findings"
+    so_col_defs = [
+        ("الصف\nRow", "id"), ("حالة المحاذاة\nLayout Check", "chk"), ("أمر البيع\nSales Order", "id"),
+        ("العميل\nCustomer", "id"), ("رقم الكويل\nMAN #", "id"), ("السبيكة\nAlloy", "id"), ("الكثافة\nρ", "id"),
+        ("السماكة\nThk (mm)", "id"), ("العرض\nWidth (mm)", "id"), ("الوزن\nEntry (kg)", "id"), ("الدفعات\nSEG", "id"),
+        ("خطة التشريح\nSlit Plan", "id"), ("مجموع الشرحات\nSlits (mm)", "id"),
+        ("[NEW] التريم الكلي\nTotal Trim", "new"), ("[NEW] نسبة السكراب\nScrap %", "new"),
+        ("[NEW] الطول الفعلي\nTrue Len (m)", "new"),
+        ("[OLD] وزن W1 القديم\nPlan W1 (kg)", "old"), ("[NEW] وزن W1 الفعلي\nTrue W1 (kg)", "new"),
+        ("فرق W1\nW1 Diff", "diff"), ("[CHECK] تطابق W1\nW1 Match", "chk"),
+        ("القلب\nID", "id"), ("سبول\nSpool", "id"), ("القطر الفعال\nEff ID", "new"),
+        ("[OLD] قطر الخطة\nPlan OD1 (cm)", "old"), ("[NEW] قطر سادة\nOD Plain (cm)", "new"),
+        ("[NEW] قطر دايموند\nOD Diamond", "new"), ("[NEW] قطر ستوكو\nOD Stucco", "new"),
+        ("[CHECK] تطابق القطر\nOD Match", "chk"),
+        ("القرار النهائي\nAudit Status", "status"), ("التوضيح الهندسي المفصل\nDetailed Engineering Explanation", "note"),
     ]
-    n_so_cols = len(so_headers)
+    n_so_cols = len(so_col_defs)
+
     style_banner(
         ws_so, n_so_cols,
-        "SLITTING ONLY — NORMALIZED & ALIGNMENT-CORRECTED AUDIT",
-        "Auto-Normalized Column Shifts (Format A / +5 Shifted / +7 Shifted) | Scrap & OD Verified for Mill Finish / Diamond / Stucco"
+        "SLITTING ONLY AUDIT — AUTO-ALIGNED & COLOR-CODED OLD vs. NEW VERIFICATION",
+        "Auto-Normalized Column Shifts (+5 / +7 Cols) | Gray = OLD Plan | Blue = NEW Engineering | Green = MATCH ✓"
     )
+    add_color_legend_row(ws_so, 3, [
+        (1, 6, "⬜ رمادي [OLD] = الخطة القديمة", fill_old_cell, OLD_CELL_FG),
+        (7, 12, "🟦 أزرق [NEW] = الحساب الهندسي الجديد", fill_new_cell, NEW_CELL_FG),
+        (13, 18, "🟩 أخضر = MATCH ✓ / PASS", fill_green, GREEN_FG),
+        (19, 24, "🟨 أصفر = صف منزاح / فرق طفيف", fill_amber, AMBER_FG),
+        (25, 30, "🟥 أحمر = سكراب حرج (>15%) / MISMATCH ✗", fill_red, RED_FG),
+    ])
 
-    for ci, h in enumerate(so_headers, 1):
-        c = ws_so.cell(4, ci, h)
-        c.font, c.fill, c.alignment, c.border = f_hdr, fill_navy, al_center, border_header
-    ws_so.row_dimensions[4].height = 30
+    so_groups = [
+        (1, 13, "1. COIL IDENTITY & ALIGNMENT — بيانات الكويل وفحص المحاذاة", GRP_ID),
+        (14, 16, "2. SCRAP & LENGTH — السكراب والطول", GRP_TRIM),
+        (17, 20, "3. SLIT WEIGHT W1 — قديم vs جديد", GRP_W1),
+        (21, 28, "4. OUTER DIAMETER OD — القطر والنقشات (قديم vs جديد)", GRP_OD),
+        (29, 30, "5. DECISION & EXPLANATION — القرار والتوضيح", GRP_DEC),
+    ]
+    ws_so.row_dimensions[4].height = 24
+    for c1, c2, gtitle, gcol in so_groups:
+        ws_so.merge_cells(start_row=4, start_column=c1, end_row=4, end_column=c2)
+        gc = ws_so.cell(4, c1, gtitle)
+        gc.font, gc.fill, gc.alignment = f_grp, PatternFill("solid", fgColor=gcol), al_center
+        for cc in range(c1, c2 + 1):
+            ws_so.cell(4, cc).border = border_header
 
-    so_start_row = 5
+    ws_so.row_dimensions[5].height = 36
+    for ci, (h_txt, role) in enumerate(so_col_defs, 1):
+        c = ws_so.cell(5, ci, h_txt)
+        c.font, c.alignment, c.border = f_hdr, al_center, border_header
+        c.fill = fill_old_hdr if role == "old" else (fill_new_hdr if role == "new" else (fill_chk_hdr if role == "chk" else (fill_slate if role == "diff" else fill_navy)))
+
+    so_start_row = 6
     for idx_s, rec in enumerate(slit_only):
         r = so_start_row + idx_s
-        D = "'Executive Dashboard'"
         row_data = [
             rec["row"], rec["layout_status"], rec["so"], rec["customer"], rec["man"], rec["alloy"], rec["rho"],
             rec["thk"], rec["wid"], rec["entry"], rec["seg"], rec["slit_plan"], rec["slit_sum"],
@@ -754,509 +973,30 @@ def generate_audit_excel(coils, trials, slit_only, params=DEFAULT_PARAMS, source
             f"=(J{r}*1000)/(H{r}*I{r}*G{r})",
             rec["w1_plan"],
             f"=IF(AND(I{r}>0,K{r}>0),(J{r}*({rec['sz1']}/I{r}))/K{r},0)",
+            f"=IF(Q{r}>0,R{r}-Q{r},0)",
+            f'=IF(Q{r}<=0,"MISSING ⚠",IF(ABS(R{r}-Q{r})/R{r}<=0.02,"MATCH ✓",IF(ABS(R{r}-Q{r})/R{r}<=0.05,"MINOR DIFF ~","MISMATCH ✗")))',
             rec["id_mm"], rec["spool"],
-            f'=S{r}+IF(T{r}="YES",{D}!$B$17,0)',
+            f'=U{r}+IF(V{r}="YES",{D}!$B$17,0)',
             rec["od1_plan"],
-            f"=SQRT(U{r}^2+(4*(P{r}/K{r})*1000*H{r})/(PI()*{D}!$B$14))/10",
-            f"=SQRT(U{r}^2+(4*(P{r}/K{r})*1000*H{r})/(PI()*{D}!$B$15))/10",
-            f"=SQRT(U{r}^2+(4*(P{r}/K{r})*1000*H{r})/(PI()*{D}!$B$16))/10",
+            f"=SQRT(W{r}^2+(4*(P{r}/K{r})*1000*H{r})/(PI()*{D}!$B$14))/10",
+            f"=SQRT(W{r}^2+(4*(P{r}/K{r})*1000*H{r})/(PI()*{D}!$B$15))/10",
+            f"=SQRT(W{r}^2+(4*(P{r}/K{r})*1000*H{r})/(PI()*{D}!$B$16))/10",
+            f'=IF(X{r}<=0,"MISSING ⚠",IF(OR(X{r}<40,X{r}>250),"CORRUPT ✗",IF(ABS(X{r}-Y{r})<=3.5,"MATCH PLAIN ✓",IF(ABS(X{r}-Z{r})<=3.5,"MATCH DIAMOND ✓",IF(ABS(X{r}-AA{r})<=4,"MATCH STUCCO ✓","MISMATCH ✗")))))',
             rec["severity"], rec["issues"]
         ]
         num_fmts_so = {
             7: "0.000", 8: "0.00", 9: "#,##0.0", 10: "#,##0", 13: "#,##0.0",
-            14: "0.0", 15: "0.0%", 16: "#,##0.0", 17: "#,##0.0", 18: "#,##0.0",
-            19: "0", 21: "0", 22: "0.0", 23: "0.0", 24: "0.0", 25: "0.0"
+            14: "0.0", 15: "0.0%", 16: "#,##0.0", 17: "#,##0.0", 18: "#,##0.0", 19: "+#,##0.0;-#,##0.0;0.0",
+            21: "0", 23: "0", 24: "0.0", 25: "0.0", 26: "0.0", 27: "0.0"
         }
-        is_alt = (idx_s % 2 == 1)
+        ws_so.row_dimensions[r].height = 24
         for ci, val in enumerate(row_data, 1):
+            role = so_col_defs[ci - 1][1]
             c = ws_so.cell(r, ci, val)
-            c.font = f_bold if ci in (5, 26) else f_data
-            if is_alt:
-                c.fill = fill_zebra
-            if ci == 2 and rec["shifted"]:
-                c.fill = fill_amber
-                c.font = Font(name="Calibri", size=10, bold=True, color=AMBER_FG)
             c.border = border_cell
-            c.alignment = al_left if ci in (2, 3, 4, 5, 12, 27) else al_center
-            if ci in num_fmts_so:
-                c.number_format = num_fmts_so[ci]
-
-    so_end_row = so_start_row + len(slit_only) - 1 if slit_only else so_start_row
-    if slit_only:
-        so_tot = so_end_row + 1
-        ws_so.cell(so_tot, 1, "TOTAL")
-        ws_so.cell(so_tot, 3, f"=COUNTA(E{so_start_row}:E{so_end_row})").number_format = '#,##0" Coils"'
-        ws_so.cell(so_tot, 10, f"=SUM(J{so_start_row}:J{so_end_row})").number_format = "#,##0"
-        ws_so.cell(so_tot, 14, f"=AVERAGE(N{so_start_row}:N{so_end_row})").number_format = '0.0" mm avg"'
-        ws_so.cell(so_tot, 15, f"=AVERAGE(O{so_start_row}:O{so_end_row})").number_format = "0.0%"
-        ws_so.cell(so_tot, 16, f"=SUM(P{so_start_row}:P{so_end_row})").number_format = "#,##0"
-        for ci in range(1, n_so_cols + 1):
-            c = ws_so.cell(so_tot, ci)
-            c.font, c.fill, c.border, c.alignment = f_hdr, fill_navy, border_header, al_center
-        apply_status_cf(ws_so, "Z", so_start_row, so_end_row)
-        ws_so.auto_filter.ref = f"A4:{get_column_letter(n_so_cols)}{so_end_row}"
-    ws_so.freeze_panes = "F5"
-
-    # ==========================================================================
-    # TAB 2: CRITICAL ACTION ITEMS (Management Exception Sign-Off List)
-    # ==========================================================================
-    crit_headers = [
-        "#", "Source Sheet", "Orig Row", "Sales Order", "Customer", "MAN #",
-        "Severity", "Audit Findings & Exact Engineering Discrepancy", "Required Management / Planning Action"
-    ]
-    style_banner(
-        ws_crit, len(crit_headers),
-        "CRITICAL ACTION ITEMS — EXCEPTIONS REQUIRING RESOLUTION PRIOR TO PRODUCTION",
-        "Focused Exception List for Production Manager & Planning Director Sign-Off"
-    )
-    for ci, h in enumerate(crit_headers, 1):
-        c = ws_crit.cell(4, ci, h)
-        c.font, c.fill, c.alignment, c.border = f_hdr, fill_navy, al_center, border_header
-    ws_crit.row_dimensions[4].height = 28
-
-    exceptions = []
-    for rec in coils:
-        if rec["severity"] in ("CRITICAL", "WARNING"):
-            action = "Correct plan data / confirm with Planning before loading coil" if rec["severity"] == "CRITICAL" else "Review scrap / coating / pallet OD allowance"
-            exceptions.append(("Production plan", rec["row"], rec["so"], rec["customer"], rec["man"], rec["severity"], rec["issues"], action))
-    for rec in slit_only:
-        if rec["severity"] == "CRITICAL":
-            exceptions.append(("Slitting only", rec["row"], rec["so"], rec["customer"], rec["man"], rec["severity"], rec["issues"], "Approve extreme scrap (>15%) or assign narrower mother coil & fix column shift"))
-
-    exceptions.sort(key=lambda x: (0 if x[5] == "CRITICAL" else 1, x[0], x[1]))
-
-    crit_start = 5
-    for idx_e, ex in enumerate(exceptions, 1):
-        r = crit_start + idx_e - 1
-        vals = [idx_e] + list(ex)
-        for ci, v in enumerate(vals, 1):
-            c = ws_crit.cell(r, ci, v)
-            c.font = f_bold if ci in (6, 7) else f_data
-            c.border = border_cell
-            c.alignment = al_left if ci in (2, 4, 5, 6, 8, 9) else al_center
-            if idx_e % 2 == 0:
-                c.fill = fill_zebra
-    crit_end = crit_start + len(exceptions) - 1 if exceptions else crit_start
-    if exceptions:
-        apply_status_cf(ws_crit, "G", crit_start, crit_end)
-        ws_crit.auto_filter.ref = f"A4:I{crit_end}"
-
-    sign_r = crit_end + 3
-    ws_crit.merge_cells(start_row=sign_r, start_column=1, end_row=sign_r, end_column=9)
-    sh = ws_crit.cell(sign_r, 1, "MANAGEMENT APPROVAL & PRODUCTION RELEASE SIGN-OFF")
-    sh.font, sh.fill, sh.alignment = f_hdr, fill_navy, al_center
-    sign_labels = [
-        ("Slitting & Packaging Supervisor:", "Eng. Mohammad Al-Saideh", "Signature / Date:", "______________________"),
-        ("Production Planning Manager:", "______________________", "Approval Decision:", "[ ] Approved   [ ] Revise Plan"),
-    ]
-    for off, (l1, v1, l2, v2) in enumerate(sign_labels, 1):
-        rr = sign_r + off
-        ws_crit.merge_cells(start_row=rr, start_column=1, end_row=rr, end_column=2)
-        ws_crit.merge_cells(start_row=rr, start_column=3, end_row=rr, end_column=4)
-        ws_crit.merge_cells(start_row=rr, start_column=5, end_row=rr, end_column=6)
-        ws_crit.merge_cells(start_row=rr, start_column=7, end_row=rr, end_column=9)
-        ws_crit.cell(rr, 1, l1).font = f_bold
-        ws_crit.cell(rr, 3, v1).font = f_data
-        ws_crit.cell(rr, 5, l2).font = f_bold
-        ws_crit.cell(rr, 7, v2).font = f_data
-        ws_crit.row_dimensions[rr].height = 24
-        for ci in range(1, 10):
-            ws_crit.cell(rr, ci).border = border_cell
-            ws_crit.cell(rr, ci).alignment = al_left
-    ws_crit.freeze_panes = "A5"
-
-    # ==========================================================================
-    # TAB 5: PAINT & COATING SUMMARY (Live SUMIFS / COUNTIFS)
-    # ==========================================================================
-    style_banner(
-        ws_paint, 9,
-        "PAINT CONSUMPTION & COATING MASS ANALYSIS (SINGLE 25 µm vs DOUBLE 45 µm)",
-        "Physics-Based Comparison Against Planner's Fixed +5% Assumption Across All 192 Coils"
-    )
-    P = "'Production Plan Audit'"
-    pc_headers = [
-        "Coating Category", "Coil Count", "Entry Weight (kg)", "Surface Area (m²)",
-        "True Dry Paint Added (kg)", "True Coating %", "True EXIT Weight (kg)",
-        "Plan EXIT Weight (kg)", "True Wet Paint Needed (kg)"
-    ]
-    for ci, h in enumerate(pc_headers, 1):
-        c = ws_paint.cell(4, ci, h)
-        c.font, c.fill, c.alignment, c.border = f_hdr, fill_navy, al_center, border_header
-    ws_paint.row_dimensions[4].height = 28
-
-    for idx_m, (label, key) in enumerate([("Single Coat (25 µm)", "single"), ("Double Coat (45 µm)", "double")], 5):
-        row_f = [
-            label,
-            f'=COUNTIF({P}!$T${pp_start_row}:$T${pp_end_row},"{key}")',
-            f'=SUMIF({P}!$T${pp_start_row}:$T${pp_end_row},"{key}",{P}!$M${pp_start_row}:$M${pp_end_row})',
-            f'=SUMIF({P}!$T${pp_start_row}:$T${pp_end_row},"{key}",{P}!$W${pp_start_row}:$W${pp_end_row})',
-            f'=SUMIF({P}!$T${pp_start_row}:$T${pp_end_row},"{key}",{P}!$X${pp_start_row}:$X${pp_end_row})',
-            f"=IF(C{idx_m}>0,E{idx_m}/C{idx_m},0)",
-            f'=SUMIF({P}!$T${pp_start_row}:$T${pp_end_row},"{key}",{P}!$Y${pp_start_row}:$Y${pp_end_row})',
-            f'=SUMIF({P}!$T${pp_start_row}:$T${pp_end_row},"{key}",{P}!$Z${pp_start_row}:$Z${pp_end_row})',
-            f'=SUMIF({P}!$T${pp_start_row}:$T${pp_end_row},"{key}",{P}!$AB${pp_start_row}:$AB${pp_end_row})',
-        ]
-        fmts = {2: "#,##0", 3: "#,##0", 4: "#,##0", 5: "#,##0.0", 6: "0.00%", 7: "#,##0", 8: "#,##0", 9: "#,##0"}
-        for ci, v in enumerate(row_f, 1):
-            c = ws_paint.cell(idx_m, ci, v)
-            c.font = f_bold if ci == 1 else f_data
-            c.border = border_cell
-            c.alignment = al_left if ci == 1 else al_center
-            if ci in fmts:
-                c.number_format = fmts[ci]
-
-    ws_paint.cell(7, 1, "TOTAL COATING PLAN")
-    for ci, fmt in [(2, "#,##0"), (3, "#,##0"), (4, "#,##0"), (5, "#,##0.0"), (7, "#,##0"), (8, "#,##0"), (9, "#,##0")]:
-        col_l = get_column_letter(ci)
-        c = ws_paint.cell(7, ci, f"=SUM({col_l}5:{col_l}6)")
-        c.number_format = fmt
-    ws_paint.cell(7, 6, "=IF(C7>0,E7/C7,0)").number_format = "0.00%"
-    for ci in range(1, 10):
-        c = ws_paint.cell(7, ci)
-        c.font, c.fill, c.border, c.alignment = f_hdr, fill_navy, border_header, al_center
-
-    ws_paint.merge_cells("A9:I9")
-    ws_paint["A9"] = "COATING IMPACT BY STRIP THICKNESS TIER (Why Fixed +5% Fails)"
-    ws_paint["A9"].font, ws_paint["A9"].fill, ws_paint["A9"].alignment = f_hdr, fill_slate, al_left
-    tier_hdrs = ["Thickness Tier", "Coils", "Entry Wt (kg)", "Area (m²)", "True Dry Paint (kg)", "True Coating %", "True EXIT (kg)", "Plan EXIT (kg)", "EXIT Var (True-Plan)"]
-    for ci, h in enumerate(tier_hdrs, 1):
-        c = ws_paint.cell(10, ci, h)
-        c.font, c.fill, c.alignment, c.border = f_bold, fill_sub, al_center, border_cell
-
-    tiers = [
-        ("Thin Gauge (≤ 0.25 mm)", f'"<=0.25"', None),
-        ("Medium Gauge (0.26 – 0.45 mm)", f'">0.25"', f'"<=0.45"'),
-        ("Heavy Gauge (> 0.45 mm)", f'">0.45"', None),
-    ]
-    for idx_t, (tname, crit1, crit2) in enumerate(tiers, 11):
-        thk_rng = f"{P}!$I${pp_start_row}:$I${pp_end_row}"
-        if crit2 is None:
-            cnt_f = f"=COUNTIF({thk_rng},{crit1})"
-            sum_f = lambda col: f"=SUMIF({thk_rng},{crit1},{P}!${col}${pp_start_row}:${col}${pp_end_row})"
-        else:
-            cnt_f = f"=COUNTIFS({thk_rng},{crit1},{thk_rng},{crit2})"
-            sum_f = lambda col: f"=SUMIFS({P}!${col}${pp_start_row}:${col}${pp_end_row},{thk_rng},{crit1},{thk_rng},{crit2})"
-        t_vals = [tname, cnt_f, sum_f("M"), sum_f("W"), sum_f("X"), f"=IF(C{idx_t}>0,E{idx_t}/C{idx_t},0)", sum_f("Y"), sum_f("Z"), f"=G{idx_t}-H{idx_t}"]
-        t_fmts = {2: "#,##0", 3: "#,##0", 4: "#,##0", 5: "#,##0.0", 6: "0.00%", 7: "#,##0", 8: "#,##0", 9: "+#,##0;-#,##0;0"}
-        for ci, v in enumerate(t_vals, 1):
-            c = ws_paint.cell(idx_t, ci, v)
-            c.font = f_bold if ci in (1, 9) else f_data
-            c.border = border_cell
-            c.alignment = al_left if ci == 1 else al_center
-            if ci in t_fmts:
-                c.number_format = t_fmts[ci]
-
-    ws_paint.merge_cells("A16:I16")
-    ws_paint["A16"] = "TOP 15 COLORS BY REQUIRED WET PAINT CONSUMPTION (Warehouse Preparation)"
-    ws_paint["A16"].font, ws_paint["A16"].fill, ws_paint["A16"].alignment = f_hdr, fill_slate, al_left
-    clr_hdrs = ["Color Name", "Coils", "Entry Wt (kg)", "Area (m²)", "True Dry Paint (kg)", "Avg DFT (µm)", "True Wet Paint (kg)", "Plan Paint (kg)", "Paint Var (kg)"]
-    for ci, h in enumerate(clr_hdrs, 1):
-        c = ws_paint.cell(17, ci, h)
-        c.font, c.fill, c.alignment, c.border = f_bold, fill_sub, al_center, border_cell
-
-    color_totals = Counter()
-    for rec in coils:
-        color_totals[rec["color_name"]] += rec["wet_paint_kg"]
-    top_colors = [cname for cname, _ in color_totals.most_common(15)]
-
-    clr_rng = f"{P}!$E${pp_start_row}:$E${pp_end_row}"
-    for idx_cl, cname in enumerate(top_colors, 18):
-        c_escaped = cname.replace('"', '""')
-        c_vals = [
-            cname,
-            f'=COUNTIF({clr_rng},"{c_escaped}")',
-            f'=SUMIF({clr_rng},"{c_escaped}",{P}!$M${pp_start_row}:$M${pp_end_row})',
-            f'=SUMIF({clr_rng},"{c_escaped}",{P}!$W${pp_start_row}:$W${pp_end_row})',
-            f'=SUMIF({clr_rng},"{c_escaped}",{P}!$X${pp_start_row}:$X${pp_end_row})',
-            f'=AVERAGEIF({clr_rng},"{c_escaped}",{P}!$U${pp_start_row}:$U${pp_end_row})',
-            f'=SUMIF({clr_rng},"{c_escaped}",{P}!$AB${pp_start_row}:$AB${pp_end_row})',
-            f'=SUMIF({clr_rng},"{c_escaped}",{P}!$AC${pp_start_row}:$AC${pp_end_row})',
-            f"=G{idx_cl}-H{idx_cl}",
-        ]
-        c_fmts = {2: "#,##0", 3: "#,##0", 4: "#,##0", 5: "#,##0.0", 6: "0.0", 7: "#,##0.0", 8: "#,##0.0", 9: "+#,##0.0;-#,##0.0;0.0"}
-        for ci, v in enumerate(c_vals, 1):
-            c = ws_paint.cell(idx_cl, ci, v)
-            c.font = f_bold if ci == 1 else f_data
-            c.border = border_cell
-            c.alignment = al_left if ci == 1 else al_center
-            if idx_cl % 2 == 0:
-                c.fill = fill_zebra
-            if ci in c_fmts:
-                c.number_format = c_fmts[ci]
-
-    # ==========================================================================
-    # FINISH TAB 1 (EXECUTIVE DASHBOARD): LIVE KPI TABLE + 2 NATIVE CHARTS
-    # ==========================================================================
-    S = "'Slitting Only Audit'"
-    ws_dash.merge_cells("F6:L6")
-    ws_dash["F6"] = "EXECUTIVE AUDIT KPI SUMMARY (Live Linked Formulas)"
-    ws_dash["F6"].font, ws_dash["F6"].fill, ws_dash["F6"].alignment = f_hdr, fill_navy, al_left
-
-    kpi_hdrs = ["Audit Domain / Metric", "Production Plan", "Slitting Only", "Combined / Notes"]
-    ws_dash.merge_cells("F7:G7")
-    ws_dash.merge_cells("J7:L7")
-    for col_i, h in [(6, kpi_hdrs[0]), (8, kpi_hdrs[1]), (9, kpi_hdrs[2]), (10, kpi_hdrs[3])]:
-        c = ws_dash.cell(7, col_i, h)
-        c.font, c.fill, c.alignment, c.border = f_bold, fill_sub, al_center, border_cell
-    for ci in range(6, 13):
-        ws_dash.cell(7, ci).border = border_cell
-
-    so_cnt_f = f"=COUNTA({S}!E{so_start_row}:E{so_end_row})" if slit_only else 0
-    so_pass_f = f'=COUNTIF({S}!Z{so_start_row}:Z{so_end_row},"PASS")' if slit_only else 0
-    so_warn_f = f'=COUNTIF({S}!Z{so_start_row}:Z{so_end_row},"WARNING")' if slit_only else 0
-    so_crit_f = f'=COUNTIF({S}!Z{so_start_row}:Z{so_end_row},"CRITICAL")' if slit_only else 0
-    so_wt_f = f"=SUM({S}!J{so_start_row}:J{so_end_row})" if slit_only else 0
-    so_scrap_f = f"=AVERAGE({S}!O{so_start_row}:O{so_end_row})" if slit_only else 0
-
-    kpi_rows = [
-        ("Total Audited Coils", f"=COUNTA({P}!D{pp_start_row}:D{pp_end_row})", so_cnt_f, "=H8+I8", "#,##0", "#,##0"),
-        ("Cleared — PASS", f'=COUNTIF({P}!AR{pp_start_row}:AR{pp_end_row},"PASS")', so_pass_f, "=H9+I9", "#,##0", "#,##0"),
-        ("Review Required — WARNING", f'=COUNTIF({P}!AR{pp_start_row}:AR{pp_end_row},"WARNING")', so_warn_f, "=H10+I10", "#,##0", "#,##0"),
-        ("Hold / Fix — CRITICAL", f'=COUNTIF({P}!AR{pp_start_row}:AR{pp_end_row},"CRITICAL")', so_crit_f, "=H11+I11", "#,##0", "#,##0"),
-        ("Total Entry Weight (kg)", f"=SUM({P}!M{pp_start_row}:M{pp_end_row})", so_wt_f, "=H12+I12", "#,##0", "#,##0"),
-        ("True Coated EXIT Weight (kg)", f"=SUM({P}!Y{pp_start_row}:Y{pp_end_row})", so_wt_f, "=H13+I13", "#,##0", "#,##0"),
-        ("Planner EXIT Weight (kg)", f"=SUM({P}!Z{pp_start_row}:Z{pp_end_row})", so_wt_f, "=H14+I14", "#,##0", "#,##0"),
-        ("Net Coating Weight Variance (kg)", f"=H13-H14", 0, "True Physics vs Fixed +5%", "+#,##0;-#,##0;0", "@"),
-        ("Total Wet Paint Required (kg)", f"=SUM({P}!AB{pp_start_row}:AB{pp_end_row})", 0, "Based on 25/45 µm DFT", "#,##0", "@"),
-        ("Average Scrap Trim %", f"=AVERAGE({P}!S{pp_start_row}:S{pp_end_row})", so_scrap_f, "Slitting Only extreme scrap!", "0.0%", "@"),
-        ("Total Linear Production Length (m)", f"=SUM({P}!V{pp_start_row}:V{pp_end_row})", f"=SUM({S}!P{so_start_row}:P{so_end_row})" if slit_only else 0, "=H18+I18", "#,##0", "#,##0"),
-        ("Misaligned Rows / CMR Trials", len(trials), so_shift_cnt, "4 CMR Trials | 36 Shifted Rows", "#,##0", "@"),
-    ]
-    for idx_k, (label, v_pp, v_so, v_comb, fmt1, fmt2) in enumerate(kpi_rows, 8):
-        ws_dash.merge_cells(start_row=idx_k, start_column=6, end_row=idx_k, end_column=7)
-        ws_dash.merge_cells(start_row=idx_k, start_column=10, end_row=idx_k, end_column=12)
-        c_l = ws_dash.cell(idx_k, 6, label)
-        c_p = ws_dash.cell(idx_k, 8, v_pp)
-        c_s = ws_dash.cell(idx_k, 9, v_so)
-        c_c = ws_dash.cell(idx_k, 10, v_comb)
-        c_l.font, c_l.alignment = f_bold, al_left
-        c_p.font, c_p.alignment, c_p.number_format = f_bold, al_center, fmt1
-        c_s.font, c_s.alignment, c_s.number_format = f_data, al_center, fmt1
-        c_c.font, c_c.alignment = f_bold, al_center
-        if fmt2 != "@":
-            c_c.number_format = fmt2
-        row_fill = fill_green if idx_k == 9 else (fill_amber if idx_k == 10 else (fill_red if idx_k == 11 else (fill_zebra if idx_k % 2 == 0 else None)))
-        for ci in range(6, 13):
-            ws_dash.cell(idx_k, ci).border = border_cell
-            if row_fill:
-                ws_dash.cell(idx_k, ci).fill = row_fill
-
-    # Chart 1: Audit Status Distribution
-    chart1 = BarChart()
-    chart1.type = "col"
-    chart1.style = 10
-    chart1.title = "Audit Status Breakdown (Coils)"
-    chart1.y_axis.title = "Number of Coils"
-    cats1 = Reference(ws_dash, min_col=6, min_row=9, max_row=11)
-    data1_clean = Reference(ws_dash, min_col=8, max_col=9, min_row=9, max_row=11)
-    chart1.add_data(data1_clean, titles_from_data=False)
-    chart1.series[0].title = openpyxl.chart.series.SeriesLabel(v="Production Plan")
-    chart1.series[1].title = openpyxl.chart.series.SeriesLabel(v="Slitting Only")
-    chart1.set_categories(cats1)
-    chart1.width = 16
-    chart1.height = 9
-    ws_dash.add_chart(chart1, "A22")
-
-    # Chart 2: True Coated EXIT Weight vs Planner EXIT Weight by Thickness Tier
-    chart2 = BarChart()
-    chart2.type = "col"
-    chart2.style = 11
-    chart2.title = "True EXIT Weight vs Planner Fixed +5% (by Gauge Tier)"
-    chart2.y_axis.title = "Weight (kg)"
-    data2 = Reference(ws_paint, min_col=7, max_col=8, min_row=10, max_row=13)
-    cats2 = Reference(ws_paint, min_col=1, min_row=11, max_row=13)
-    chart2.add_data(data2, titles_from_data=True)
-    chart2.set_categories(cats2)
-    chart2.width = 18
-    chart2.height = 9
-    ws_dash.add_chart(chart2, "G22")
-
-    for s in [ws_dash, ws_crit, ws_pp, ws_so, ws_paint]:
-        auto_fit(s)
-    ws_dash.column_dimensions["A"].width = 30
-    ws_dash.column_dimensions["B"].width = 13
-    ws_dash.column_dimensions["C"].width = 10
-    ws_dash.column_dimensions["D"].width = 30
-    ws_dash.column_dimensions["E"].width = 3
-    ws_dash.column_dimensions["F"].width = 20
-    ws_dash.column_dimensions["G"].width = 18
-    ws_dash.column_dimensions["H"].width = 16
-    ws_dash.column_dimensions["I"].width = 16
-    ws_crit.column_dimensions["H"].width = 58
-    ws_crit.column_dimensions["I"].width = 48
-    ws_pp.column_dimensions["AS"].width = 55
-    ws_so.column_dimensions["AA"].width = 48
-
-    for s in [ws_dash, ws_crit, ws_pp, ws_so, ws_paint]:
-        s.page_setup.orientation = s.ORIENTATION_LANDSCAPE
-        s.page_setup.paperSize = s.PAPERSIZE_A4
-        s.sheet_properties.pageSetUpPr.fitToPage = True
-        s.page_setup.fitToWidth = 1
-        s.page_setup.fitToHeight = 0
-
-    return wb
-
-
-def run_cli_audit(input_path, output_path, params=DEFAULT_PARAMS):
-    wb_v = openpyxl.load_workbook(input_path, data_only=True)
-    wb_f = openpyxl.load_workbook(input_path, data_only=False)
-    coils, trials = parse_production_plan(wb_v, wb_f, params)
-    slit_only = parse_slitting_only(wb_v, params)
-    out_wb = generate_audit_excel(coils, trials, slit_only, params, source_filename=input_path)
-    out_wb.save(output_path)
-    return coils, trials, slit_only
-
-
-# ==============================================================================
-# 4. INTERACTIVE STREAMLIT DASHBOARD UI (When launched with `streamlit run`)
-# ==============================================================================
-def run_streamlit_app():
-    import streamlit as st
-
-    st.set_page_config(page_title="Orbit Plan Engineering Auditor", layout="wide", page_icon="🛡️")
-
-    st.markdown("""
-        <style>
-        @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap');
-        html, body, [class*="css"] { font-family: 'Cairo', sans-serif !important; }
-        .hero-box {
-            background: linear-gradient(135deg, #0f172a 0%, #1e293b 60%, #0f172a 100%);
-            border: 1px solid rgba(56,189,248,0.3); border-left: 6px solid #38bdf8;
-            border-radius: 14px; padding: 20px 26px; margin-bottom: 20px;
-        }
-        .hero-box h1 { color: #f8fafc; margin: 0; font-size: 1.6rem; font-weight: 800; }
-        .hero-box p { color: #94a3b8; margin: 4px 0 0 0; font-size: 0.92rem; }
-        [data-testid="stMetric"] {
-            background: rgba(30, 41, 59, 0.78); border: 1px solid rgba(148,163,184,0.2);
-            border-top: 3px solid #38bdf8; border-radius: 12px; padding: 14px 16px;
-        }
-        </style>
-    """, unsafe_allow_html=True)
-
-    st.markdown("""
-        <div class="hero-box">
-            <h1>🛡️ نظام أوربيت للتدقيق الهندسي لخطط الإنتاج والتشريح (Orbit Plan Auditor)</h1>
-            <p>تحقق آلي فوري من التريم والسكراب، الطول الفعلي قبل/بعد الطلاء (Single 25µm / Double 45µm)، كمية الدهان، وأقطار OD للنقشات (Plain / Diamond / Stucco) مع تصدير ملف إكسل إداري معتمد.</p>
-        </div>
-    """, unsafe_allow_html=True)
-
-    # Sidebar Calibration Controls
-    st.sidebar.header("⚙️ ثوابت المعايرة الهندسية")
-    params = dict(DEFAULT_PARAMS)
-    params["dft_single_um"] = st.sidebar.number_input("سماكة الطلاء — طبقة واحدة Single (µm)", 10.0, 40.0, 25.0, 1.0)
-    params["dft_double_um"] = st.sidebar.number_input("سماكة الطلاء — طبقتان Double (µm)", 25.0, 80.0, 45.0, 1.0)
-    params["rho_dry_paint"] = st.sidebar.number_input("كثافة طبقة الطلاء الجافة (g/cm³)", 1.00, 2.00, 1.40, 0.05)
-    params["rho_wet_paint"] = st.sidebar.number_input("كثافة الدهان السائل (g/cm³)", 1.00, 1.80, 1.30, 0.05)
-    params["volume_solids"] = st.sidebar.slider("نسبة المواد الصلبة بالدهان (Volume Solids %)", 35, 65, 48) / 100.0
-    st.sidebar.divider()
-    st.sidebar.subheader("📏 معاملات الرص لحساب القطر (OD)")
-    params["pf_plain_coated"] = st.sidebar.slider("Plain — سادة مطلي (%)", 88.0, 99.0, 95.5, 0.5) / 100.0
-    params["pf_diamond"] = st.sidebar.slider("Diamond — نقشة دايموند (%)", 75.0, 92.0, 84.0, 0.5) / 100.0
-    params["pf_stucco"] = st.sidebar.slider("Stucco — نقشة ستوكو (%)", 65.0, 85.0, 73.0, 0.5) / 100.0
-    params["max_normal_trim_mm"] = st.sidebar.number_input("حد التريم الطبيعي الأقصى (mm)", 20.0, 150.0, 60.0, 5.0)
-
-    uploaded = st.file_uploader("📂 ارفع ملف خطة الإنتاج من مدير التخطيط (.xlsx)", type=["xlsx"])
-    if not uploaded:
-        st.info("⬆️ قم برفع ملف Excel للخطة لبدء الفحص الهندسي الكامل وتوليد تقرير الاعتماد الإداري.")
-        return
-
-    file_bytes = uploaded.read()
-    wb_v = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True)
-    wb_f = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=False)
-
-    coils, trials = parse_production_plan(wb_v, wb_f, params)
-    slit_only = parse_slitting_only(wb_v, params)
-
-    df_pp = pd.DataFrame(coils)
-    df_so = pd.DataFrame(slit_only)
-
-    # Top KPI Strip
-    crit_pp = int((df_pp["severity"] == "CRITICAL").sum()) if not df_pp.empty else 0
-    warn_pp = int((df_pp["severity"] == "WARNING").sum()) if not df_pp.empty else 0
-    crit_so = int((df_so["severity"] == "CRITICAL").sum()) if not df_so.empty else 0
-    shift_so = int(df_so["shifted"].sum()) if not df_so.empty else 0
-
-    k1, k2, k3, k4, k5 = st.columns(5)
-    k1.metric("إجمالي الكويلات المدققة", f"{len(df_pp) + len(df_so):,}", f"{len(df_pp)} طلاء + {len(df_so)} تشريح")
-    k2.metric("أخطاء حرجة (CRITICAL)", f"{crit_pp + crit_so}", f"{crit_pp} طلاء | {crit_so} تشريح")
-    k3.metric("تحذيرات للمراجعة (WARNING)", f"{warn_pp}", f"+ {shift_so} صف منزاح بالتشريح")
-    k4.metric("الدهان السائل المطلوب (kg)", f"{df_pp['wet_paint_kg'].sum():,.0f} kg" if not df_pp.empty else "0")
-    k5.metric("فرق وزن الطلاء عن الخطة", f"{(df_pp['true_exit_kg'].sum() - df_pp['exit_plan'].sum()):+,.0f} kg" if not df_pp.empty else "0")
-
-    # One-click Executive Excel Export
-    out_wb = generate_audit_excel(coils, trials, slit_only, params, source_filename=uploaded.name)
-    buf = io.BytesIO()
-    out_wb.save(buf)
-    buf.seek(0)
-    out_name = f"Orbit_Audit_Report_{uploaded.name}"
-    st.download_button(
-        label="📥 تحميل ملف الإكسل الإداري المعتمد (5 أوراق + معادلات حية + رسوم بيانية)",
-        data=buf,
-        file_name=out_name,
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        type="primary",
-        use_container_width=True,
-    )
-
-    t1, t2, t3, t4 = st.tabs([
-        "🚨 سجل الأخطاء الحرجة",
-        "🎨 تدقيق خطة الطلاء والتشريح",
-        "🔪 تدقيق ورقة التشريح فقط",
-        "🧪 ملخص الطلاء والأقطار (OD)"
-    ])
-
-    with t1:
-        if not df_pp.empty:
-            exc_pp = df_pp[df_pp["severity"] != "PASS"][["row", "so", "customer", "man", "thk", "wid", "total_trim", "coat_mode", "severity", "issues"]]
-            st.subheader(f"مخالفات ورقة Production plan ({len(exc_pp)} كويل)")
-            st.dataframe(exc_pp, use_container_width=True)
-        if not df_so.empty:
-            exc_so = df_so[df_so["severity"] != "PASS"][["row", "layout_status", "so", "customer", "man", "wid", "total_trim", "scrap_pct", "severity", "issues"]]
-            st.subheader(f"مخالفات ورقة Slitting only ({len(exc_so)} كويل)")
-            st.dataframe(exc_so, use_container_width=True)
-
-    with t2:
-        sev_filter = st.multiselect("تصفية حسب الحالة:", ["CRITICAL", "WARNING", "PASS"], default=["CRITICAL", "WARNING", "PASS"])
-        view_pp = df_pp[df_pp["severity"].isin(sev_filter)] if not df_pp.empty else df_pp
-        st.dataframe(view_pp[[
-            "row", "so", "customer", "man", "color_name", "thk", "wid", "entry", "coat_mode", "dft_um",
-            "total_trim", "true_len_m", "dry_paint_kg", "true_exit_kg", "exit_plan", "wet_paint_kg",
-            "od1_plan", "od_plain_cm", "od_diamond_cm", "od_stucco_cm", "severity", "issues"
-        ]], use_container_width=True)
-
-    with t3:
-        if not df_so.empty:
-            st.dataframe(df_so[[
-                "row", "layout_status", "so", "customer", "man", "thk", "wid", "entry", "slit_plan",
-                "total_trim", "scrap_pct", "true_len_m", "od1_plan", "od_plain_cm", "od_diamond_cm", "od_stucco_cm", "severity", "issues"
-            ]], use_container_width=True)
-
-    with t4:
-        if not df_pp.empty:
-            summary = df_pp.groupby("coat_mode").agg(
-                coils=("man", "count"),
-                entry_kg=("entry", "sum"),
-                area_m2=("surface_area_m2", "sum"),
-                dry_paint_kg=("dry_paint_kg", "sum"),
-                true_exit_kg=("true_exit_kg", "sum"),
-                plan_exit_kg=("exit_plan", "sum"),
-                wet_paint_kg=("wet_paint_kg", "sum"),
-            ).reset_index()
-            st.dataframe(summary, use_container_width=True)
-
-
-if __name__ == "__main__":
-    # Detect whether invoked via `streamlit run` or CLI
-    try:
-        from streamlit.runtime.scriptrunner import get_script_run_ctx
-        in_streamlit = get_script_run_ctx() is not None
-    except Exception:
-        in_streamlit = False
-
-    if in_streamlit:
-        run_streamlit_app()
-    else:
-        in_file = sys.argv[1] if len(sys.argv) > 1 else "Production Plan 28-6-2026 modified.xlsx"
-        out_file = sys.argv[2] if len(sys.argv) > 2 else "Orbit_Production_Plan_Audit_28-6-2026.xlsx"
-        coils, trials, slit_only = run_cli_audit(in_file, out_file)
-        print(f"Generated {out_file} | Production Plan coils={len(coils)}, Trials={len(trials)}, Slitting Only={len(slit_only)}")
+            c.alignment = al_left if ci in (2, 3, 4, 5, 12, 30) else al_center
+            if ci == 2:
+                c.fill = fill_amber if rec["shifted"] else fill_green
+                c.font = Font(name="Calibri", size=10, bold=True, color=AMBER_FG if rec["shifted"] else GREEN_FG)
+            elif role == "old":
+                c.fill, c.font = fill_old_cell, f_old

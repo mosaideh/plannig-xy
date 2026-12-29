@@ -48,7 +48,7 @@ DEFAULT_PARAMS = {
     "pf_plain_coated": 0.955,     # Packing factor: Plain coated strip
     "pf_plain_mill": 0.915,       # Calibrated Packing factor: Plain mill finish / Slitting Only (actual floor data)
     "pf_diamond": 0.770,          # Calibrated Packing factor: Diamond embossed (ID_eff = ID + 24 mm)
-    "pf_stucco": 0.730,           # Packing factor: Stucco embossed (~+14-20 cm OD)
+    "stucco_od_add_cm": 11.0,    # Stucco embossing OD addition over Plain (+10 to +12 cm, default +11.0 cm)
     "spool_id_add_mm": 24.0,      # Spool wall 12 mm/side -> +24 mm diameter (406->430, 508->532) if Spool = YES
     "min_trim_mm": 6.0,           # Minimum physical trim (zero reference)
     "max_normal_trim_mm": 60.0,   # Normal upper trim threshold (mm)
@@ -205,7 +205,7 @@ def parse_production_plan(wb_val, wb_form, params=DEFAULT_PARAMS):
 
         od_plain_cm = math.sqrt(id_eff**2 + (4.0 * seg_len_m * 1000.0 * t_eff_mm) / (math.pi * params["pf_plain_coated"])) / 10.0
         od_diamond_cm = math.sqrt(id_eff**2 + (4.0 * seg_len_m * 1000.0 * t_eff_mm) / (math.pi * params["pf_diamond"])) / 10.0
-        od_stucco_cm = math.sqrt(id_eff**2 + (4.0 * seg_len_m * 1000.0 * t_eff_mm) / (math.pi * params["pf_stucco"])) / 10.0
+        od_stucco_cm = od_plain_cm + params["stucco_od_add_cm"]
 
         # Audit Classification & Clear Explanations
         issues = []
@@ -462,7 +462,7 @@ def parse_slitting_only(wb_val, params=DEFAULT_PARAMS):
 
         od_plain = math.sqrt(id_eff**2 + (4.0 * seg_len_m * 1000.0 * thk) / (math.pi * params["pf_plain_mill"])) / 10.0
         od_diam = math.sqrt(id_eff**2 + (4.0 * seg_len_m * 1000.0 * thk) / (math.pi * params["pf_diamond"])) / 10.0
-        od_stuc = math.sqrt(id_eff**2 + (4.0 * seg_len_m * 1000.0 * thk) / (math.pi * params["pf_stucco"])) / 10.0
+        od_stuc = od_plain + params["stucco_od_add_cm"]
 
         issues = []
         severity = "PASS"
@@ -684,7 +684,7 @@ def generate_audit_excel_v3(coils, trials, slit_only, params=DEFAULT_PARAMS, sou
         ("PF — Plain Coated (سادة مطلي)", params["pf_plain_coated"], "%", "معامل الرص للكويل المطلي السادة", "0.0%"),
         ("PF — Plain Mill (سادة خام / تشريح)", params["pf_plain_mill"], "%", "معايَر على القياسات الفعلية للتشريح (91.5% — خطأ ±0.4 سم)", "0.0%"),
         ("PF — Diamond (نقشة دايموند)", params["pf_diamond"], "%", "معايَر على القياسات الفعلية مع سبول 2×12 مم (77.0%)", "0.0%"),
-        ("PF — Stucco (نقشة ستوكو)", params["pf_stucco"], "%", "يزيد القطر ~14 إلى 20 سم عن السادة", "0.0%"),
+        ("Stucco OD Add (زيادة الستوكو)", params["stucco_od_add_cm"], "cm", "زيادة مباشرة فوق القطر السادة (10 إلى 12 سم لعدم انتظام الفرزة)", "+0.0"),
         ("Spool ID Add (إضافة السبول)", params["spool_id_add_mm"], "mm", "سماكة جدار السبول 12 مم/جهة (+24 مم: 406←430 / 508←532)", "0.0"),
         ("Min Safe Trim (صفر التريم)", params["min_trim_mm"], "mm", "صفر القياس للكاميرا والسكاكين", "0.0"),
         ("Max Normal Trim (سقف التريم)", params["max_normal_trim_mm"], "mm", "تنبيه السكراب العالي فوق هذا الحد", "0.0"),
@@ -832,7 +832,7 @@ def generate_audit_excel_v3(coils, trials, slit_only, params=DEFAULT_PARAMS, sou
             rec["od1_plan"],                                                                         # AU(47): OLD Plan OD1
             f"=SQRT(AT{r}^2+(4*(V{r}/AK{r})*1000*(J{r}+Z{r}/1000))/(PI()*{D}!$B$13))/10",            # AV(48): NEW OD Plain
             f"=SQRT(AT{r}^2+(4*(V{r}/AK{r})*1000*(J{r}+Z{r}/1000))/(PI()*{D}!$B$15))/10",            # AW(49): NEW OD Diamond
-            f"=SQRT(AT{r}^2+(4*(V{r}/AK{r})*1000*(J{r}+Z{r}/1000))/(PI()*{D}!$B$16))/10",            # AX(50): NEW OD Stucco
+            f"=AV{r}+{D}!$B$16",                                                                    # AX(50): NEW OD Stucco (Plain + 10..12 cm)
             f'=IF(AU{r}<=0,"MISSING ⚠",IF(OR(AU{r}<40,AU{r}>250),"CORRUPT ✗",IF(ABS(AU{r}-AV{r})<=3.5,"MATCH PLAIN ✓",IF(ABS(AU{r}-AW{r})<=3.5,"MATCH DIAMOND ✓",IF(ABS(AU{r}-AX{r})<=4,"MATCH STUCCO ✓","MISMATCH ✗")))))',  # AY(51)
 
             rec["severity"],                                                                         # AZ(52): Audit Status
@@ -980,7 +980,7 @@ def generate_audit_excel_v3(coils, trials, slit_only, params=DEFAULT_PARAMS, sou
             rec["od1_plan"],
             f"=SQRT(W{r}^2+(4*(P{r}/K{r})*1000*H{r})/(PI()*{D}!$B$14))/10",
             f"=SQRT(W{r}^2+(4*(P{r}/K{r})*1000*H{r})/(PI()*{D}!$B$15))/10",
-            f"=SQRT(W{r}^2+(4*(P{r}/K{r})*1000*H{r})/(PI()*{D}!$B$16))/10",
+            f"=Y{r}+{D}!$B$16",
             f'=IF(X{r}<=0,"MISSING ⚠",IF(OR(X{r}<40,X{r}>250),"CORRUPT ✗",IF(ABS(X{r}-Y{r})<=3.5,"MATCH PLAIN ✓",IF(ABS(X{r}-Z{r})<=3.5,"MATCH DIAMOND ✓",IF(ABS(X{r}-AA{r})<=4,"MATCH STUCCO ✓","MISMATCH ✗")))))',
             rec["severity"], rec["issues"]
         ]
@@ -1389,7 +1389,7 @@ def generate_audit_excel_v3(coils, trials, slit_only, params=DEFAULT_PARAMS, sou
     ws_dash["A21"].font, ws_dash["A21"].fill, ws_dash["A21"].alignment = f_hdr, fill_slate, al_left
     takeaways = [
         "1) بعد تطبيق قاعدة ترميز اللون (كود مفرد = Single 25µm [184 كويل]، كود بقسمين '/' = Double 45µm [8 كويلات]) ارتفع تطابق وزن الخروج إلى 96.9% (186/192).",
-        "2) تطابق القطر الخارجي OD للسادة ارتفع بقوة (متوسط فرق +2.7 سم فقط)، وللنقشات يظهر القطر المحسوب للدايموند (+6–7 سم) والستوكو (+14–20 سم) بجانبه.",
+        "2) تطابق القطر الخارجي OD للسادة ارتفع بقوة (متوسط فرق +2.7 سم فقط)، وللنقشات يظهر القطر المحسوب للدايموند (PF=77%) والستوكو (+10 إلى +12 سم فوق السادة) بجانبه.",
         "3) تم رصد 14 كويلاً حرجاً في Production Plan (وزن دخول > وزن كويل في R42، تلف معادلة OD2=1290 في R5، تعارض كود اللون F vs T في R89، ومخالفات SLIT MIN/MAX).",
         "4) ورقة Slitting Only بها 36 صفاً منزاح الأعمدة و19 كويلاً بسكراب حرج (>15% حتى 28.5%) — تم توحيدها وتدقيقها بالكامل في التبويب الرابع."
     ]
@@ -1535,7 +1535,7 @@ def run_streamlit_app():
     params["pf_plain_coated"] = st.sidebar.slider("Plain — سادة مطلي (%)", 88.0, 99.0, 95.5, 0.5) / 100.0
     params["pf_plain_mill"] = st.sidebar.slider("Plain Mill — تشريح سادة (%)", 85.0, 99.0, 91.5, 0.5) / 100.0
     params["pf_diamond"] = st.sidebar.slider("Diamond — نقشة دايموند (%)", 70.0, 92.0, 77.0, 0.5) / 100.0
-    params["pf_stucco"] = st.sidebar.slider("Stucco — نقشة ستوكو (%)", 65.0, 85.0, 73.0, 0.5) / 100.0
+    params["stucco_od_add_cm"] = st.sidebar.slider("Stucco — زيادة الستوكو فوق السادة (cm)", 8.0, 16.0, 11.0, 0.5)
     params["spool_id_add_mm"] = st.sidebar.number_input("إضافة السبول على القطر الداخلي (mm) [2 × 12 = 24]", 0.0, 40.0, 24.0, 1.0)
     params["max_normal_trim_mm"] = st.sidebar.number_input("حد التريم الطبيعي الأقصى (mm)", 20.0, 150.0, 60.0, 5.0)
 
@@ -1571,7 +1571,7 @@ def run_streamlit_app():
     buf = io.BytesIO()
     out_wb.save(buf)
     buf.seek(0)
-    out_name = f"Orbit_Audit_V5_{uploaded.name}"
+    out_name = f"Orbit_Audit_V6_{uploaded.name}"
     st.download_button(
         label="📥 تحميل ملف الإكسل الإداري المعتمد (V3 — قاعدة كود اللون Single/Double + مقارنة ملونة + معادلات حية)",
         data=buf,
@@ -1648,6 +1648,6 @@ if __name__ == "__main__":
         run_streamlit_app()
     else:
         in_file = sys.argv[1] if len(sys.argv) > 1 else "Production Plan 28-6-2026 modified.xlsx"
-        out_file = sys.argv[2] if len(sys.argv) > 2 else "Orbit_Production_Plan_Audit_28-6-2026-v5.xlsx"
+        out_file = sys.argv[2] if len(sys.argv) > 2 else "Orbit_Production_Plan_Audit_28-6-2026-v6.xlsx"
         coils, trials, slit_only = run_cli_audit(in_file, out_file)
         print(f"Generated {out_file} | Production Plan={len(coils)}, Trials={len(trials)}, Slitting Only={len(slit_only)}")

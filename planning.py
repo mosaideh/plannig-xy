@@ -46,10 +46,10 @@ DEFAULT_PARAMS = {
     "rho_1050_8011": 2.710,       # Alloy 1050 / 1100 / 8011 density (g/cm³)
     "rho_5052": 2.680,            # Alloy 5052 density (g/cm³)
     "pf_plain_coated": 0.955,     # Packing factor: Plain coated strip
-    "pf_plain_mill": 0.975,       # Packing factor: Plain mill finish strip
-    "pf_diamond": 0.755,          # Calibrated Packing factor: Diamond embossed (ID_eff = ID + 12 mm)
+    "pf_plain_mill": 0.915,       # Calibrated Packing factor: Plain mill finish / Slitting Only (actual floor data)
+    "pf_diamond": 0.770,          # Calibrated Packing factor: Diamond embossed (ID_eff = ID + 24 mm)
     "pf_stucco": 0.730,           # Packing factor: Stucco embossed (~+14-20 cm OD)
-    "spool_id_add_mm": 12.0,      # Total spool ID addition (+12 mm: 508->520, 406->418) if Spool = YES
+    "spool_id_add_mm": 24.0,      # Spool wall 12 mm/side -> +24 mm diameter (406->430, 508->532) if Spool = YES
     "min_trim_mm": 6.0,           # Minimum physical trim (zero reference)
     "max_normal_trim_mm": 60.0,   # Normal upper trim threshold (mm)
     "high_scrap_pct": 0.08,       # High scrap warning threshold (8%)
@@ -682,10 +682,10 @@ def generate_audit_excel_v3(coils, trials, slit_only, params=DEFAULT_PARAMS, sou
         ("Wet Paint Density (كثافة السائل)", params["rho_wet_paint"], "g/cm³", "كثافة الدهان السائل بالمستودع", "0.00"),
         ("Volume Solids (المواد الصلبة)", params["volume_solids"], "%", "نسبة المواد الصلبة في الدهان", "0.0%"),
         ("PF — Plain Coated (سادة مطلي)", params["pf_plain_coated"], "%", "معامل الرص للكويل المطلي السادة", "0.0%"),
-        ("PF — Plain Mill (سادة خام)", params["pf_plain_mill"], "%", "معامل الرص للألمنيوم بدون طلاء", "0.0%"),
-        ("PF — Diamond (نقشة دايموند)", params["pf_diamond"], "%", "معايَر على القياسات الفعلية مع سبول +12 مم (75.5%)", "0.0%"),
+        ("PF — Plain Mill (سادة خام / تشريح)", params["pf_plain_mill"], "%", "معايَر على القياسات الفعلية للتشريح (91.5% — خطأ ±0.4 سم)", "0.0%"),
+        ("PF — Diamond (نقشة دايموند)", params["pf_diamond"], "%", "معايَر على القياسات الفعلية مع سبول 2×12 مم (77.0%)", "0.0%"),
         ("PF — Stucco (نقشة ستوكو)", params["pf_stucco"], "%", "يزيد القطر ~14 إلى 20 سم عن السادة", "0.0%"),
-        ("Spool ID Add (إضافة السبول)", params["spool_id_add_mm"], "mm", "إجمالي إضافة السبول (+12 مم: 508←520 / 406←418)", "0.0"),
+        ("Spool ID Add (إضافة السبول)", params["spool_id_add_mm"], "mm", "سماكة جدار السبول 12 مم/جهة (+24 مم: 406←430 / 508←532)", "0.0"),
         ("Min Safe Trim (صفر التريم)", params["min_trim_mm"], "mm", "صفر القياس للكاميرا والسكاكين", "0.0"),
         ("Max Normal Trim (سقف التريم)", params["max_normal_trim_mm"], "mm", "تنبيه السكراب العالي فوق هذا الحد", "0.0"),
     ]
@@ -1533,9 +1533,10 @@ def run_streamlit_app():
     st.sidebar.divider()
     st.sidebar.subheader("📏 معاملات الرص لحساب القطر (OD)")
     params["pf_plain_coated"] = st.sidebar.slider("Plain — سادة مطلي (%)", 88.0, 99.0, 95.5, 0.5) / 100.0
-    params["pf_diamond"] = st.sidebar.slider("Diamond — نقشة دايموند (%)", 70.0, 92.0, 75.5, 0.5) / 100.0
+    params["pf_plain_mill"] = st.sidebar.slider("Plain Mill — تشريح سادة (%)", 85.0, 99.0, 91.5, 0.5) / 100.0
+    params["pf_diamond"] = st.sidebar.slider("Diamond — نقشة دايموند (%)", 70.0, 92.0, 77.0, 0.5) / 100.0
     params["pf_stucco"] = st.sidebar.slider("Stucco — نقشة ستوكو (%)", 65.0, 85.0, 73.0, 0.5) / 100.0
-    params["spool_id_add_mm"] = st.sidebar.number_input("إضافة السبول على القطر الداخلي (mm)", 0.0, 40.0, 12.0, 1.0)
+    params["spool_id_add_mm"] = st.sidebar.number_input("إضافة السبول على القطر الداخلي (mm) [2 × 12 = 24]", 0.0, 40.0, 24.0, 1.0)
     params["max_normal_trim_mm"] = st.sidebar.number_input("حد التريم الطبيعي الأقصى (mm)", 20.0, 150.0, 60.0, 5.0)
 
     uploaded = st.file_uploader("📂 ارفع ملف خطة الإنتاج من مدير التخطيط (.xlsx)", type=["xlsx"])
@@ -1570,7 +1571,7 @@ def run_streamlit_app():
     buf = io.BytesIO()
     out_wb.save(buf)
     buf.seek(0)
-    out_name = f"Orbit_Audit_V3_{uploaded.name}"
+    out_name = f"Orbit_Audit_V5_{uploaded.name}"
     st.download_button(
         label="📥 تحميل ملف الإكسل الإداري المعتمد (V3 — قاعدة كود اللون Single/Double + مقارنة ملونة + معادلات حية)",
         data=buf,
@@ -1647,6 +1648,6 @@ if __name__ == "__main__":
         run_streamlit_app()
     else:
         in_file = sys.argv[1] if len(sys.argv) > 1 else "Production Plan 28-6-2026 modified.xlsx"
-        out_file = sys.argv[2] if len(sys.argv) > 2 else "Orbit_Production_Plan_Audit_28-6-2026-v4.xlsx"
+        out_file = sys.argv[2] if len(sys.argv) > 2 else "Orbit_Production_Plan_Audit_28-6-2026-v5.xlsx"
         coils, trials, slit_only = run_cli_audit(in_file, out_file)
         print(f"Generated {out_file} | Production Plan={len(coils)}, Trials={len(trials)}, Slitting Only={len(slit_only)}")
